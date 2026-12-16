@@ -3,7 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { createClientMock, uploadMock, getPublicUrlMock, fromMock, resolveStudioSessionMock } = vi.hoisted(() => ({
   createClientMock: vi.fn(),
-  uploadMock: vi.fn(async () => ({ data: { path: "vocal-references/user/reference.wav" }, error: null })),
+  uploadMock: vi.fn(
+    async (
+      ..._args: unknown[]
+    ): Promise<{ data: { path: string } | null; error: { message: string; statusCode?: string } | null }> => ({
+      data: { path: "vocal-references/user/reference.wav" },
+      error: null,
+    }),
+  ),
   getPublicUrlMock: vi.fn(),
   fromMock: vi.fn(),
   resolveStudioSessionMock: vi.fn(),
