@@ -1,10 +1,15 @@
 import { replicateBaseUrl } from "@/lib/ai-provider.server";
+import { customerErrorMessage } from "@/lib/customer-error.server";
+import {
+  geminiTextPrimaryModel,
+  logUpstreamTextFailure,
+  REPLICATE_GEMINI_FALLBACK_MODEL,
+  UpstreamTextError,
+} from "@/lib/replicate-llm.server";
 
 const EXTEND_LYRICS_SLUG = "mureka-ai/extend-lyrics";
 const GENERATE_LYRICS_SLUG = "mureka-ai/generate-lyrics";
-const STYLE_MODEL = "anthropic/claude-fable-5";
-// Replicate rejects anthropic/claude-fable-5 unless max_tokens is at least 1024.
-const FABLE_MAX_TOKENS = 1024;
+const TEXT_MAX_OUTPUT_TOKENS = 1024;
 
 const STYLE_ENHANCE_SYSTEM = `You are an executive music producer and prompt designer for Mureka AI audio generation.
 Your job is to output a single-line sonic production descriptor under 40 words.
@@ -361,9 +366,8 @@ function styleEnhanceToken(): string {
 }
 
 function styleTextFromOutput(output: unknown): string {
-  if (Array.isArray(output)) return output.join("").trim();
-  if (output == null) return "";
-  return String(output).trim();
+  const text = Array.isArray(output) ? output.join("") : String(output ?? "");
+  return text.trim();
 }
 
 function shortProviderError(rawText: string, data: JsonRecord, fallback = "Style enhancement failed."): string {
@@ -390,38 +394,62 @@ function parseJsonRecord(rawText: string): JsonRecord {
   return {};
 }
 
-type ClaudeInput = {
+type GeminiStyleInput = {
   prompt: string;
-  system_prompt: string;
-  max_tokens: number;
-  temperature: number;
+  systemInstruction: string;
+  maxOutputTokens?: number;
+  temperature?: number;
 };
 
+function geminiStylePayload(
+  input: GeminiStyleInput,
+  extras: { thinking_level?: "low" } = {},
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    prompt: input.prompt,
+    system_instruction: input.systemInstruction,
+    temperature: input.temperature,
+  };
+  if (typeof input.maxOutputTokens === "number") payload.max_output_tokens = input.maxOutputTokens;
+  if (extras.thinking_level) payload.thinking_level = extras.thinking_level;
+  return payload;
+}
+
+function throwUpstream(message: string, status: unknown, data: JsonRecord): never {
+  const upstreamMessage = nonEmpty(data.message) || (typeof data.error === "string" ? data.error : message);
+  throw new UpstreamTextError(message, status, data.detail, upstreamMessage);
+}
+
 /**
- * Same Replicate predictions HTTP shape as replicateChat / optimize-prompt:
  * POST /models/{owner}/{name}/predictions, then poll /predictions/{id}.
  * Never calls WaveSpeed. Never logs the token or Authorization.
  */
-async function callClaudeFable(input: ClaudeInput, failureLabel: string): Promise<string> {
-  const token = styleEnhanceToken();
-  if (!token) {
-    throw new Error("Missing REPLICATE_API_TOKEN in environment variables.");
-  }
-
+async function predictGeminiText(
+  token: string,
+  model: string,
+  input: Record<string, unknown>,
+  failureLabel: string,
+): Promise<string> {
   const base = replicateBaseUrl();
-  const res = await fetch(`${base}/models/${STYLE_MODEL}/predictions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ input }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${base}/models/${model}/predictions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ input }),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : `${failureLabel} failed.`;
+    throw new UpstreamTextError(message, "timeout", undefined, message);
+  }
 
   const rawText = await res.text();
   const data = parseJsonRecord(rawText);
   if (!res.ok) {
-    throw new Error(shortProviderError(rawText, data, failureLabel));
+    throwUpstream(shortProviderError(rawText, data, failureLabel), res.status, data);
   }
 
   let prediction = data;
@@ -430,7 +458,8 @@ async function callClaudeFable(input: ClaudeInput, failureLabel: string): Promis
   const deadline = Date.now() + 60_000;
   while (predictionId && status && status !== "succeeded" && status !== "failed" && status !== "canceled") {
     if (Date.now() > deadline) {
-      throw new Error(`${failureLabel} timed out.`);
+      const message = `${failureLabel} timed out.`;
+      throw new UpstreamTextError(message, "timeout", prediction.detail, message);
     }
     await new Promise((resolve) => setTimeout(resolve, 1500));
     const poll = await fetch(`${base}/predictions/${encodeURIComponent(predictionId)}`, {
@@ -442,27 +471,53 @@ async function callClaudeFable(input: ClaudeInput, failureLabel: string): Promis
     const pollText = await poll.text();
     const pollData = parseJsonRecord(pollText);
     if (!poll.ok) {
-      throw new Error(shortProviderError(pollText, pollData, failureLabel));
+      throwUpstream(shortProviderError(pollText, pollData, failureLabel), poll.status, pollData);
     }
     prediction = pollData;
     status = nonEmpty(prediction.status).toLowerCase();
   }
 
   if (status && status !== "succeeded") {
-    throw new Error(shortProviderError(rawText, prediction, failureLabel));
+    throwUpstream(shortProviderError(rawText, prediction, failureLabel), status, prediction);
   }
 
   return stripOneQuoteLayer(styleTextFromOutput(prediction.output));
 }
 
+async function callGeminiText(input: GeminiStyleInput, failureLabel: string): Promise<string> {
+  const token = styleEnhanceToken();
+  if (!token) {
+    throw new Error("Missing REPLICATE_API_TOKEN in environment variables.");
+  }
+
+  const payload = geminiStylePayload(input);
+  const tag = `[coproducer] ${failureLabel}`;
+  try {
+    return await predictGeminiText(token, geminiTextPrimaryModel(), payload, failureLabel);
+  } catch (error) {
+    logUpstreamTextFailure(tag, error);
+    try {
+      return await predictGeminiText(
+        token,
+        REPLICATE_GEMINI_FALLBACK_MODEL,
+        geminiStylePayload(input, { thinking_level: "low" }),
+        failureLabel,
+      );
+    } catch (fallbackError) {
+      logUpstreamTextFailure(tag, fallbackError);
+      throw fallbackError;
+    }
+  }
+}
+
 async function enhanceMusicalStyle(body: JsonRecord): Promise<Response> {
   const userStyle = firstFilled(body.prompt, body.topic, body.text);
   const userLyrics = textField(body.lyrics).trim();
-  const rawStyle = await callClaudeFable(
+  const rawStyle = await callGeminiText(
     {
       prompt: styleUserInstruction(userStyle, userLyrics),
-      system_prompt: STYLE_ENHANCE_SYSTEM,
-      max_tokens: FABLE_MAX_TOKENS,
+      systemInstruction: STYLE_ENHANCE_SYSTEM,
+      maxOutputTokens: TEXT_MAX_OUTPUT_TOKENS,
       temperature: 0.7,
     },
     "Style enhancement",
@@ -475,14 +530,14 @@ async function enhanceMusicalStyle(body: JsonRecord): Promise<Response> {
   return Response.json({ success: true, style: enhancedText, prompt: enhancedText });
 }
 
-async function generateClaudeLyrics(body: JsonRecord): Promise<Response> {
+async function generateSongLyrics(body: JsonRecord): Promise<Response> {
   const theme = lyricTheme(body);
   const requestTitle = textField(body.title).trim();
-  const generated = (await callClaudeFable(
+  const generated = (await callGeminiText(
     {
-      system_prompt: lyricSystemPrompt(body),
+      systemInstruction: lyricSystemPrompt(body),
       prompt: `Write complete song lyrics about: "${theme}"`,
-      max_tokens: FABLE_MAX_TOKENS,
+      maxOutputTokens: TEXT_MAX_OUTPUT_TOKENS,
       temperature: 0.7,
     },
     "Lyric generation",
@@ -496,17 +551,17 @@ async function generateClaudeLyrics(body: JsonRecord): Promise<Response> {
   return Response.json({ success: true, title, lyrics, result: lyrics });
 }
 
-async function formatClaudeLyrics(body: JsonRecord): Promise<Response> {
+async function formatSongLyrics(body: JsonRecord): Promise<Response> {
   const draft = textField(body.lyrics).trim();
   if (!draft) {
     return Response.json({ error: "Provide lyrics to format." }, { status: 400 });
   }
   const genre = textField(body.genre).trim();
-  const generated = await callClaudeFable(
+  const generated = await callGeminiText(
     {
-      system_prompt: FORMAT_LYRIC_SYSTEM,
+      systemInstruction: FORMAT_LYRIC_SYSTEM,
       prompt: formatLyricUserPrompt(draft, genre),
-      max_tokens: FABLE_MAX_TOKENS,
+      maxOutputTokens: TEXT_MAX_OUTPUT_TOKENS,
       temperature: 0.5,
     },
     "Lyric generation",
@@ -550,7 +605,7 @@ async function pollPredictionResult(resultUrl: string, apiKey: string): Promise<
 
 /**
  * POST /api/ai/coproducer
- * enhance_prompt / enhance_style, generate_lyrics, and format_lyrics use Replicate Claude Fable.
+ * enhance_prompt / enhance_style, generate_lyrics, and format_lyrics use Gemini text.
  * next_line and every other lyric action stay on WaveSpeed.
  */
 export async function POST(req: Request): Promise<Response> {
@@ -573,13 +628,18 @@ export async function POST(req: Request): Promise<Response> {
       action === "format_lyrics"
     ) {
       try {
-        if (action === "generate_lyrics") return await generateClaudeLyrics(body);
-        if (action === "format_lyrics") return await formatClaudeLyrics(body);
+        if (action === "generate_lyrics") return await generateSongLyrics(body);
+        if (action === "format_lyrics") return await formatSongLyrics(body);
         return await enhanceMusicalStyle(body);
       } catch (err) {
+        if (!(err instanceof UpstreamTextError)) {
+          logUpstreamTextFailure("[coproducer]", err);
+        }
         const message = err instanceof Error ? err.message : "";
-        console.error("[Coproducer Route Error]", err);
-        return Response.json({ error: message || "Failed to process coproducer request." }, { status: 500 });
+        return Response.json(
+          { error: message ? customerErrorMessage(message) : "Failed to process coproducer request." },
+          { status: 500 },
+        );
       }
     }
 

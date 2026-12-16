@@ -11,15 +11,27 @@
  */
 
 import { replicateBaseUrl } from "@/lib/ai-provider.server";
+import { customerErrorMessage } from "@/lib/customer-error.server";
 import { resilientFetch } from "@/lib/resilient-fetch.server";
 
-/** Fast Gemini Flash text model for remaining chat completions. */
+/** Primary Replicate text model. A non-empty REPLICATE_GEMINI_MODEL replaces it. */
+export const REPLICATE_GEMINI_PRIMARY = "google/gemini-3.5-flash";
+
+/** Single fallback when the primary text model throws or times out. */
+export const REPLICATE_GEMINI_FALLBACK_MODEL = "google/gemini-4-carbon";
+
+export function geminiTextPrimaryModel(): string {
+  const override = typeof process !== "undefined" ? process.env.REPLICATE_GEMINI_MODEL?.trim() : "";
+  return override || REPLICATE_GEMINI_PRIMARY;
+}
+
+/** Fast Gemini text model for remaining chat completions. */
 export const REPLICATE_LLM_MODEL =
-  process.env["REPLICATE_LLM_MODEL"]?.trim() || "google/gemini-2.5-flash";
+  process.env["REPLICATE_LLM_MODEL"]?.trim() || REPLICATE_GEMINI_PRIMARY;
 
 /** Official Google text model on Replicate, used by Co-Producer lyrics. */
 export const REPLICATE_GEMINI_MODEL =
-  process.env["REPLICATE_GEMINI_MODEL"]?.trim() || "google/gemini-2.5-flash";
+  process.env["REPLICATE_GEMINI_MODEL"]?.trim() || REPLICATE_GEMINI_PRIMARY;
 
 export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
@@ -106,7 +118,7 @@ function headers(label?: string, token = lyricEngineAuthToken(label)): Record<st
   };
 }
 
-/** Splits a chat transcript into Replicate's `system_prompt` + `prompt` inputs. */
+/** Splits a chat transcript into a system instruction plus a user prompt. */
 function toReplicateInput(messages: ChatMessage[]) {
   const system = messages
     .filter((m) => m.role === "system")
@@ -131,39 +143,202 @@ export function joinReplicateOutput(output: unknown): string {
   return output == null ? "" : String(output);
 }
 
-function isGoogleTextModel(model: string): boolean {
-  const name = model.replace(/^google\//i, "").toLowerCase();
-  return name.startsWith("gemini") || name.startsWith("gemma");
+export const REPLICATE_GEMINI_FLASH = REPLICATE_GEMINI_MODEL;
+
+export class UpstreamTextError extends Error {
+  readonly status: unknown;
+  readonly detail: unknown;
+  readonly upstreamMessage: unknown;
+
+  constructor(message: string, status: unknown, detail: unknown, upstreamMessage: unknown) {
+    super(message);
+    this.name = "UpstreamTextError";
+    this.status = status;
+    this.detail = detail;
+    this.upstreamMessage = upstreamMessage;
+  }
 }
 
-function predictionInput(
-  model: string,
-  system: string,
-  prompt: string,
-  options: { maxTokens?: number; temperature?: number; json?: boolean },
-): Record<string, unknown> {
-  const text = options.json
-    ? `${prompt}\n\nRespond with valid JSON only. No prose, no markdown fences.`
-    : prompt;
-  if (isGoogleTextModel(model)) {
-    return {
-      prompt: text,
-      ...(system ? { system_instruction: system } : {}),
-      temperature: options.temperature ?? 0.7,
-      max_output_tokens: options.maxTokens ?? 4096,
-      thinking_budget: 0,
-    };
+export function logUpstreamTextFailure(tag: string, error: unknown): void {
+  const status = error instanceof UpstreamTextError ? error.status : undefined;
+  const detail = error instanceof UpstreamTextError ? error.detail : undefined;
+  const message =
+    error instanceof UpstreamTextError
+      ? error.upstreamMessage
+      : error instanceof Error
+        ? error.message
+        : undefined;
+  console.error(tag, status, detail, message, error);
+}
+
+type PredictionBody = {
+  id?: string;
+  status?: string;
+  output?: unknown;
+  error?: unknown;
+  detail?: unknown;
+  message?: unknown;
+};
+
+function upstreamFromBody(body: string): { detail: unknown; message: unknown } {
+  try {
+    const parsed = JSON.parse(body) as PredictionBody;
+    let message: unknown = parsed.message;
+    let detail: unknown = parsed.detail;
+    if (typeof parsed.error === "string") message = message ?? parsed.error;
+    if (parsed.error && typeof parsed.error === "object") {
+      const row = parsed.error as { message?: unknown; detail?: unknown };
+      if (typeof row.message === "string") message = message ?? row.message;
+      detail = detail ?? row.detail;
+    }
+    return { detail, message };
+  } catch {
+    return { detail: undefined, message: body.slice(0, 400) };
   }
-  return {
-    prompt: text,
-    ...(system ? { system_prompt: system } : {}),
-    max_tokens: options.maxTokens ?? 4096,
-    temperature: options.temperature ?? 0.7,
-  };
+}
+
+/** Gemini text input. Claude-only fields are never copied. */
+export function geminiTextInput(options: {
+  prompt: string;
+  systemInstruction?: string;
+  maxOutputTokens?: number;
+  temperature?: number;
+  json?: boolean;
+  thinkingLevel?: "low";
+}): Record<string, unknown> {
+  const prompt = options.json
+    ? `${options.prompt}\n\nRespond with valid JSON only. No prose, no markdown fences.`
+    : options.prompt;
+  const input: Record<string, unknown> = { prompt };
+  if (options.systemInstruction) input.system_instruction = options.systemInstruction;
+  if (typeof options.temperature === "number") input.temperature = options.temperature;
+  if (typeof options.maxOutputTokens === "number") input.max_output_tokens = options.maxOutputTokens;
+  if (options.thinkingLevel) input.thinking_level = options.thinkingLevel;
+  return input;
+}
+
+export function normalizeGeminiTextOutput(output: unknown): string {
+  return Array.isArray(output) ? output.join("") : String(output ?? "");
+}
+
+type GeminiTextCall = {
+  label: string;
+  prompt: string;
+  systemInstruction?: string;
+  maxOutputTokens?: number;
+  temperature?: number;
+  timeoutMs?: number;
+  createTimeoutMs?: number;
+  pollIntervalMs?: number;
+  json?: boolean;
+  creditMessage?: string;
+  authToken?: string;
+};
+
+async function runGeminiTextOnce(
+  model: string,
+  input: Record<string, unknown>,
+  options: GeminiTextCall,
+  auth: string,
+): Promise<string> {
+  const label = options.label;
+  const base = replicateBaseUrl();
+  let create: Response;
+  try {
+    create = await resilientFetch(
+      `${base}/models/${model}/predictions`,
+      {
+        method: "POST",
+        headers: headers(label, auth),
+        body: JSON.stringify({ input }),
+      },
+      {
+        label,
+        retries: 2,
+        timeoutMs: options.createTimeoutMs ?? 120_000,
+        baseDelayMs: 1500,
+        respectRetryAfter: true,
+      },
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : `${label} timed out. Try again.`;
+    throw new UpstreamTextError(message, "timeout", undefined, message);
+  }
+
+  if (!create.ok) {
+    const body = await create.text().catch(() => "");
+    const fields = upstreamFromBody(body);
+    if (create.status === 402) {
+      const message =
+        options.creditMessage ??
+        `${label}: lyric-engine account (LYRIC_ENGINE_API_KEY) needs credit.`;
+      throw new UpstreamTextError(message, create.status, fields.detail, fields.message ?? message);
+    }
+    const message = `${label} failed [${create.status}]: ${body.slice(0, 400)}`;
+    throw new UpstreamTextError(message, create.status, fields.detail, fields.message ?? message);
+  }
+
+  let prediction = (await create.json()) as PredictionBody;
+  const deadline = Date.now() + (options.timeoutMs ?? 300_000);
+  while (
+    prediction.id &&
+    prediction.status &&
+    !["succeeded", "failed", "canceled"].includes(prediction.status)
+  ) {
+    if (Date.now() > deadline) {
+      const message = `${label} timed out. Try again.`;
+      throw new UpstreamTextError(message, "timeout", prediction.detail, message);
+    }
+    await new Promise((resolve) => setTimeout(resolve, options.pollIntervalMs ?? 1500));
+    const poll = await resilientFetch(
+      `${base}/predictions/${prediction.id}`,
+      { method: "GET", headers: headers(label, auth) },
+      { label, retries: 2, timeoutMs: 30_000, baseDelayMs: 1000 },
+    );
+    if (!poll.ok) continue;
+    prediction = (await poll.json()) as PredictionBody;
+  }
+
+  if (prediction.status !== "succeeded") {
+    const reason =
+      typeof prediction.error === "string"
+        ? prediction.error
+        : prediction.status ?? "unknown error";
+    const message = `${label} failed: ${reason}`;
+    throw new UpstreamTextError(message, prediction.status, prediction.detail, prediction.message ?? reason);
+  }
+
+  return normalizeGeminiTextOutput(prediction.output).trim();
 }
 
 /**
- * Runs one completion on Replicate and returns the raw text.
+ * One primary Gemini text prediction, then a single fallback.
+ * The fallback uses the same input plus thinking_level "low".
+ */
+export async function replicateGeminiText(options: GeminiTextCall): Promise<string> {
+  const auth = options.authToken?.trim() || lyricEngineAuthToken(options.label);
+  const input = geminiTextInput(options);
+  const tag = `[${options.label}]`;
+  try {
+    return await runGeminiTextOnce(geminiTextPrimaryModel(), input, options, auth);
+  } catch (error) {
+    logUpstreamTextFailure(tag, error);
+    try {
+      return await runGeminiTextOnce(
+        REPLICATE_GEMINI_FALLBACK_MODEL,
+        geminiTextInput({ ...options, thinkingLevel: "low" }),
+        options,
+        auth,
+      );
+    } catch (fallbackError) {
+      logUpstreamTextFailure(tag, fallbackError);
+      throw fallbackError;
+    }
+  }
+}
+
+/**
+ * Runs one completion and returns the raw text.
  * Creates the prediction, then polls until it settles.
  */
 export async function replicateChat(
@@ -178,67 +353,22 @@ export async function replicateChat(
   } = {},
 ): Promise<string> {
   const label = options.label ?? "AI writer";
-  const model = options.model ?? REPLICATE_LLM_MODEL;
   const { system, prompt } = toReplicateInput(messages);
-  const base = replicateBaseUrl();
-  const auth = lyricEngineAuthToken(label);
-
-  const create = await resilientFetch(
-    `${base}/models/${model}/predictions`,
-    {
-      method: "POST",
-      headers: headers(label, auth),
-      body: JSON.stringify({
-        input: predictionInput(model, system, prompt, options),
-      }),
-    },
-    { label, retries: 2, timeoutMs: 120_000, baseDelayMs: 1500, respectRetryAfter: true },
-  );
-
-  if (!create.ok) {
-    const body = await create.text().catch(() => "");
-    if (create.status === 402) {
-      throw new Error(
-        `${label}: lyric-engine Replicate account (LYRIC_ENGINE_API_KEY) needs credit.`,
-      );
-    }
-    throw new Error(`${label} failed [${create.status}]: ${body.slice(0, 400)}`);
-  }
-
-  let prediction = (await create.json()) as {
-    id?: string;
-    status?: string;
-    output?: unknown;
-    error?: string;
-  };
-
-  const deadline = Date.now() + (options.timeoutMs ?? 300_000);
-  while (
-    prediction.id &&
-    prediction.status &&
-    !["succeeded", "failed", "canceled"].includes(prediction.status)
-  ) {
-    if (Date.now() > deadline) throw new Error(`${label} timed out. Try again.`);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    const poll = await resilientFetch(
-      `${base}/predictions/${prediction.id}`,
-      { method: "GET", headers: headers(label, auth) },
-      { label, retries: 2, timeoutMs: 30_000, baseDelayMs: 1000 },
-    );
-    if (!poll.ok) continue;
-    prediction = (await poll.json()) as typeof prediction;
-  }
-
-  if (prediction.status !== "succeeded")
-    throw new Error(`${label} failed: ${prediction.error ?? prediction.status ?? "unknown error"}`);
-
-  return joinReplicateOutput(prediction.output).trim();
+  return replicateGeminiText({
+    label,
+    prompt,
+    systemInstruction: system || undefined,
+    ...(typeof options.maxTokens === "number" ? { maxOutputTokens: options.maxTokens } : {}),
+    temperature: options.temperature ?? 0.7,
+    timeoutMs: options.timeoutMs,
+    createTimeoutMs: 120_000,
+    json: options.json,
+    creditMessage: `${label}: lyric-engine account (LYRIC_ENGINE_API_KEY) needs credit.`,
+  });
 }
 
-export const REPLICATE_GEMINI_FLASH = "google/gemini-2.5-flash";
-
 /**
- * Co-Producer lyrics on Gemini 2.5 Flash via Replicate.
+ * Co-Producer lyrics on the primary Gemini text model.
  * Authorization uses LYRIC_ENGINE_API_KEY only (not REPLICATE_API_TOKEN).
  */
 export async function replicateGeminiFlashLyrics(input: {
@@ -247,65 +377,17 @@ export async function replicateGeminiFlashLyrics(input: {
   timeoutMs?: number;
 }): Promise<string> {
   const label = "Co-Producer";
-  const base = replicateBaseUrl();
-  const auth = lyricReplicateToken();
-  const create = await resilientFetch(
-    `${base}/models/${REPLICATE_GEMINI_FLASH}/predictions`,
-    {
-      method: "POST",
-      headers: headers(label, auth),
-      body: JSON.stringify({
-        input: {
-          prompt: input.prompt,
-          system_instruction: input.systemInstruction,
-          max_output_tokens: 2048,
-          temperature: 0.7,
-          thinking_budget: 0,
-        },
-      }),
-    },
-    { label, retries: 2, timeoutMs: 30_000, baseDelayMs: 1500, respectRetryAfter: true },
-  );
-
-  if (!create.ok) {
-    const body = await create.text().catch(() => "");
-    if (create.status === 402) {
-      throw new Error(
-        `${label} lyric-engine account has insufficient Replicate credit (LYRIC_ENGINE_API_KEY). Top up that account — not the hybrid Demucs token.`,
-      );
-    }
-    throw new Error(`${label} failed [${create.status}]: ${body.slice(0, 400)}`);
-  }
-
-  let prediction = (await create.json()) as {
-    id?: string;
-    status?: string;
-    output?: unknown;
-    error?: string;
-  };
-
-  const deadline = Date.now() + (input.timeoutMs ?? 30_000);
-  while (
-    prediction.id &&
-    prediction.status &&
-    !["succeeded", "failed", "canceled"].includes(prediction.status)
-  ) {
-    if (Date.now() > deadline) throw new Error(`${label} timed out. Try again.`);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    const poll = await resilientFetch(
-      `${base}/predictions/${prediction.id}`,
-      { method: "GET", headers: headers(label, auth) },
-      { label, retries: 2, timeoutMs: 30_000, baseDelayMs: 1000 },
-    );
-    if (!poll.ok) continue;
-    prediction = (await poll.json()) as typeof prediction;
-  }
-
-  if (prediction.status !== "succeeded") {
-    throw new Error(`${label} failed: ${prediction.error ?? prediction.status ?? "unknown error"}`);
-  }
-
-  return joinReplicateOutput(prediction.output).trim();
+  return replicateGeminiText({
+    label,
+    prompt: input.prompt,
+    systemInstruction: input.systemInstruction,
+    maxOutputTokens: 2048,
+    temperature: 0.7,
+    timeoutMs: input.timeoutMs ?? 30_000,
+    createTimeoutMs: 30_000,
+    authToken: lyricReplicateToken(),
+    creditMessage: `${label} lyric-engine account has insufficient credit (LYRIC_ENGINE_API_KEY). Top up that account — not the hybrid Demucs token.`,
+  });
 }
 
 /** Runs a completion and returns an OpenAI chat-completions shaped Response. */
@@ -317,15 +399,16 @@ export async function replicateChatCompletionResponse(
     const text = await replicateChat(messages, options);
     return new Response(
       JSON.stringify({
-        id: `replicate-${Date.now()}`,
-        model: options.model ?? REPLICATE_LLM_MODEL,
+        id: `text-${Date.now()}`,
+        model: geminiTextPrimaryModel(),
         choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
       }),
       { status: 200, headers: { "Content-Type": "application/json" } },
     );
   } catch (error) {
+    const raw = error instanceof Error ? error.message : "AI request failed";
     return new Response(
-      JSON.stringify({ error: { message: error instanceof Error ? error.message : "AI request failed" } }),
+      JSON.stringify({ error: { message: customerErrorMessage(raw) } }),
       { status: 502, headers: { "Content-Type": "application/json" } },
     );
   }

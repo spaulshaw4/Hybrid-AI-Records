@@ -1,11 +1,13 @@
+import { customerErrorMessage } from "@/lib/customer-error.server";
 import {
   isLyricEngineTimeout,
   LYRIC_ENGINE_TIMEOUT_MESSAGE,
   writeLyricsWithStudio,
 } from "@/lib/coproducer";
+import { logUpstreamTextFailure } from "@/lib/replicate-llm.server";
 
 /**
- * Co-Producer lyrics: google/gemini-2.5-flash on Replicate via
+ * Co-Producer lyrics: google/gemini-3.5-flash on Replicate via
  * LYRIC_ENGINE_API_KEY (alias: ENGINE_API_KEY).
  */
 export async function POST(req: Request): Promise<Response> {
@@ -17,12 +19,12 @@ export async function POST(req: Request): Promise<Response> {
     );
     return Response.json({ lyrics: result.lyrics ?? "" });
   } catch (error) {
-    console.error("[LYRIC_ENGINE_ERROR]", error);
+    logUpstreamTextFailure("[coproducer]", error);
     if (isLyricEngineTimeout(error)) {
       return Response.json({ error: LYRIC_ENGINE_TIMEOUT_MESSAGE }, { status: 504 });
     }
     const message =
       error instanceof Error ? error.message : "The Co-Producer could not write lyrics. Please try again.";
-    return Response.json({ error: message }, { status: 500 });
+    return Response.json({ error: customerErrorMessage(message) }, { status: 500 });
   }
 }

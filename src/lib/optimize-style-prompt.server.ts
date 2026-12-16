@@ -1,15 +1,9 @@
 /**
- * Style Prompt Optimizer — Gemini 2.5 Flash on Replicate.
+ * Style Prompt Optimizer — Gemini text on Replicate.
  * Genre-adaptive dense style tokens + structural lyric anchors for Gate 1.
  */
 
-import { replicateBaseUrl } from "@/lib/ai-provider.server";
-import {
-  joinReplicateOutput,
-  lyricReplicateToken,
-  REPLICATE_GEMINI_FLASH,
-} from "@/lib/replicate-llm.server";
-import { resilientFetch } from "@/lib/resilient-fetch.server";
+import { replicateGeminiText } from "@/lib/replicate-llm.server";
 
 const OPTIMIZER_LABEL = "Style Prompt Optimizer";
 const MAX_USER_TEXT = 4000;
@@ -155,16 +149,10 @@ export function injectLyricStructureAnchors(lyrics: string, anchors: string[]): 
   return next.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function authHeaders(): Record<string, string> {
-  return {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${lyricReplicateToken()}`,
-  };
-}
-
 /**
- * Runs google/gemini-2.5-flash via Replicate with LYRIC_ENGINE_API_KEY
+ * Runs the primary Gemini text model via Replicate with LYRIC_ENGINE_API_KEY
  * (never the hybrid1 REPLICATE_API_TOKEN used by Demucs / CWALO).
+ * One fallback to google/gemini-4-carbon if the primary call throws or times out.
  */
 export async function optimizeStylePromptViaGemini(
   userText: string,
@@ -176,70 +164,16 @@ export async function optimizeStylePromptViaGemini(
   }
 
   const prompt = buildStyleOptimizePrompt(trimmed, { lyrics: options.lyrics });
-  const base = replicateBaseUrl();
-  const headers = authHeaders();
-
-  const create = await resilientFetch(
-    `${base}/models/${REPLICATE_GEMINI_FLASH}/predictions`,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        input: {
-          prompt,
-          temperature: 0.45,
-          max_output_tokens: 768,
-          thinking_budget: 0,
-        },
-      }),
-    },
-    {
-      label: OPTIMIZER_LABEL,
-      retries: 2,
-      timeoutMs: 60_000,
-      baseDelayMs: 1500,
-      respectRetryAfter: true,
-    },
-  );
-
-  if (!create.ok) {
-    const body = await create.text().catch(() => "");
-    throw new Error(`${OPTIMIZER_LABEL} failed [${create.status}]: ${body.slice(0, 400)}`);
-  }
-
-  let prediction = (await create.json()) as {
-    id?: string;
-    status?: string;
-    output?: unknown;
-    error?: string;
-  };
-
-  const deadline = Date.now() + (options.timeoutMs ?? 60_000);
-  while (
-    prediction.id &&
-    prediction.status &&
-    !["succeeded", "failed", "canceled"].includes(prediction.status)
-  ) {
-    if (Date.now() > deadline) {
-      throw new Error(`${OPTIMIZER_LABEL} timed out. Try again.`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    const poll = await resilientFetch(
-      `${base}/predictions/${prediction.id}`,
-      { method: "GET", headers },
-      { label: OPTIMIZER_LABEL, retries: 2, timeoutMs: 20_000, baseDelayMs: 800 },
-    );
-    if (!poll.ok) continue;
-    prediction = (await poll.json()) as typeof prediction;
-  }
-
-  if (prediction.status !== "succeeded") {
-    throw new Error(
-      `${OPTIMIZER_LABEL} failed: ${prediction.error ?? prediction.status ?? "unknown error"}`,
-    );
-  }
-
-  const parsed = parseOptimizedStyleOutput(joinReplicateOutput(prediction.output));
+  const text = await replicateGeminiText({
+    label: OPTIMIZER_LABEL,
+    prompt,
+    temperature: 0.45,
+    maxOutputTokens: 768,
+    timeoutMs: options.timeoutMs ?? 60_000,
+    createTimeoutMs: 60_000,
+    pollIntervalMs: 1200,
+  });
+  const parsed = parseOptimizedStyleOutput(text);
   if (!parsed.stylePrompt) {
     throw new Error(`${OPTIMIZER_LABEL} returned an empty prompt.`);
   }

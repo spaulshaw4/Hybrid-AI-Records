@@ -1,3 +1,5 @@
+import { customerErrorMessage } from "@/lib/customer-error.server";
+import { logUpstreamTextFailure } from "@/lib/replicate-llm.server";
 import {
   injectLyricStructureAnchors,
   optimizeStylePromptViaGemini,
@@ -8,7 +10,7 @@ import {
  * Body: { userText: string, lyrics?: string, bpm?: number }
  * Returns: { optimizedPrompt, lyricAnchors, lyrics? }
  *
- * Runs google/gemini-2.5-flash on Replicate (LYRIC_ENGINE_API_KEY).
+ * Runs the primary Gemini text model on Replicate (LYRIC_ENGINE_API_KEY).
  */
 export async function POST(req: Request): Promise<Response> {
   try {
@@ -51,12 +53,12 @@ export async function POST(req: Request): Promise<Response> {
       lyrics,
     });
   } catch (error) {
-    console.error("[STYLE_OPTIMIZE_ERROR]", error);
+    logUpstreamTextFailure("[optimize-prompt]", error);
     const message =
       error instanceof Error
         ? error.message
-        : "Style optimization failed. Check LYRIC_ENGINE_API_KEY and try again.";
+        : "Style optimization failed. Please try again.";
     const status = /not configured|LYRIC_ENGINE_API_KEY|REPLICATE_API/i.test(message) ? 503 : 500;
-    return Response.json({ error: message }, { status });
+    return Response.json({ error: customerErrorMessage(message) }, { status });
   }
 }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { POST, parseLyricsIntoSections } from "@/app/api/ai/coproducer/route";
+import { customerErrorMessage } from "@/lib/customer-error.server";
 
 const CHAT_URL = "https://api.wavespeed.ai/v1/chat/completions";
 const EXTEND_URL = "https://api.wavespeed.ai/api/v3/mureka-ai/extend-lyrics";
@@ -33,7 +34,8 @@ function assertChatNotCalled(fetchMock: ReturnType<typeof vi.fn>): void {
   }
 }
 
-const STYLE_MODEL = "anthropic/claude-fable-5";
+const STYLE_MODEL = "google/gemini-3.5-flash";
+const FALLBACK_MODEL = "google/gemini-4-carbon";
 const STYLE_SYSTEM = `You are an executive music producer and prompt designer for Mureka AI audio generation.
 Your job is to output a single-line sonic production descriptor under 40 words.
 Specify: Genre/subgenre, core instrumentation, exact tempo (BPM), vocal gender/timbre (e.g., deep baritone male vocal, warm soulful vocal), and acoustic space.
@@ -68,6 +70,7 @@ describe("POST /api/ai/coproducer", () => {
   const originalEngineKey = process.env.ENGINE_API_KEY;
   const originalReplicateToken = process.env.REPLICATE_API_TOKEN;
   const originalReplicateKey = process.env.REPLICATE_API_KEY;
+  const originalGeminiModel = process.env.REPLICATE_GEMINI_MODEL;
 
   afterEach(() => {
     vi.useRealTimers();
@@ -78,6 +81,8 @@ describe("POST /api/ai/coproducer", () => {
     restoreEnv("ENGINE_API_KEY", originalEngineKey);
     restoreEnv("REPLICATE_API_TOKEN", originalReplicateToken);
     restoreEnv("REPLICATE_API_KEY", originalReplicateKey);
+    if (originalGeminiModel === undefined) delete process.env.REPLICATE_GEMINI_MODEL;
+    else process.env.REPLICATE_GEMINI_MODEL = originalGeminiModel;
   });
 
   it("returns 500 when the WaveSpeed key is missing and does not call upstream", async () => {
@@ -386,6 +391,7 @@ describe("POST /api/ai/coproducer", () => {
     delete process.env.LYRIC_ENGINE_API_KEY;
     delete process.env.ENGINE_API_KEY;
     delete process.env.WAVESPEED_API_KEY;
+    delete process.env.REPLICATE_GEMINI_MODEL;
   }
 
   it("enhances style prompts through Claude Fable and does not call WaveSpeed", async () => {
@@ -453,17 +459,22 @@ describe("POST /api/ai/coproducer", () => {
       const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
       expect(String(url)).toContain(`/models/${STYLE_MODEL}/predictions`);
       expect(String(url)).not.toContain("wavespeed");
-      expect(String(url)).not.toContain("gemini");
+      expect(String(url)).not.toContain("anthropic");
+      expect(String(url)).not.toContain("claude");
       expect(String(url)).not.toContain("llama");
       expect(String(url)).not.toContain("haiku");
       const input = (requestBody(fetchMock.mock.calls[0] as unknown[]).input ?? {}) as Record<string, unknown>;
-      expect(input.system_prompt).toBe(STYLE_SYSTEM);
+      expect(input.system_instruction).toBe(STYLE_SYSTEM);
+      expect(input.system_prompt).toBeUndefined();
       expect(input.prompt).toBe(spec.instruction);
       expect(input.temperature).toBe(0.7);
-      expect(input.max_tokens).toBe(1024);
-      expect(input.system_instruction).toBeUndefined();
-      expect(input.max_output_tokens).toBeUndefined();
+      expect(input.max_output_tokens).toBe(1024);
+      expect(input.max_tokens).toBeUndefined();
       expect(input.max_new_tokens).toBeUndefined();
+      expect(input.effort).toBeUndefined();
+      expect(input.thinking).toBeUndefined();
+      expect(input.messages).toBeUndefined();
+      expect(input.thinking_level).toBeUndefined();
       const headers = init.headers as Record<string, string>;
       expect(headers["Content-Type"]).toBe("application/json");
       expect(headers.Authorization).toBe(`Bearer ${STYLE_TOKEN}`);
@@ -528,7 +539,9 @@ describe("POST /api/ai/coproducer", () => {
     const input = (requestBody(fetchMock.mock.calls[0] as unknown[]).input ?? {}) as Record<string, unknown>;
     expect(input.prompt).toBe("Surprise me with a fresh, creative, and commercial music style prompt.");
     expect(input.temperature).toBe(0.7);
-    expect(input.max_tokens).toBe(1024);
+    expect(input.max_output_tokens).toBe(1024);
+    expect(input.system_prompt).toBeUndefined();
+    expect(input.max_tokens).toBeUndefined();
   });
 
   it("returns 500 when the replicate token is missing and does not fetch", async () => {
@@ -544,15 +557,17 @@ describe("POST /api/ai/coproducer", () => {
     const body = (await res.json()) as { error?: string };
 
     expect(res.status).toBe(500);
-    expect(body.error).toBe("Missing REPLICATE_API_TOKEN in environment variables.");
+    expect(body.error).toBe(customerErrorMessage("Missing REPLICATE_API_TOKEN in environment variables."));
+    expect(body.error).not.toMatch(/wavespeed|replicate|claude|gemini|aimusic|fish|supabase/i);
     expect(body.error).not.toContain("test-key");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("returns the provider error when style enhancement is rejected", async () => {
     useStyleToken();
-    const fetchMock = vi.fn(async () => jsonResponse({ error: "model rejected the style" }, 400));
+    const fetchMock = vi.fn(async () => jsonResponse({ error: "model rejected the style", detail: "overloaded" }, 400));
     vi.stubGlobal("fetch", fetchMock);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const res = await POST(aiRequest({ action: "enhance_prompt", prompt: "rainy loft jazz" }));
     const body = (await res.json()) as { error?: string; style?: string; prompt?: string; success?: boolean };
@@ -562,10 +577,31 @@ describe("POST /api/ai/coproducer", () => {
     expect(body.style).toBeUndefined();
     expect(body.prompt).toBeUndefined();
     expect(body.error).toContain("model rejected the style");
+    expect(body.error).not.toMatch(/wavespeed|replicate|claude|gemini|aimusic|fish|supabase/i);
     expect(body.error).not.toBe("rainy loft jazz");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String((fetchMock.mock.calls[0] as unknown as [string])[0])).toContain(`/models/${STYLE_MODEL}/predictions`);
+    expect(String((fetchMock.mock.calls[1] as unknown as [string])[0])).toContain(`/models/${FALLBACK_MODEL}/predictions`);
+    const primaryInput = (requestBody(fetchMock.mock.calls[0] as unknown[]).input ?? {}) as Record<string, unknown>;
+    const fallbackInput = (requestBody(fetchMock.mock.calls[1] as unknown[]).input ?? {}) as Record<string, unknown>;
+    expect(fallbackInput.thinking_level).toBe("low");
+    expect(fallbackInput.prompt).toBe(primaryInput.prompt);
+    expect(fallbackInput.system_instruction).toBe(primaryInput.system_instruction);
+    expect(fallbackInput.max_output_tokens).toBe(primaryInput.max_output_tokens);
+    expect(fallbackInput.system_prompt).toBeUndefined();
+    expect(fallbackInput.max_tokens).toBeUndefined();
+    expect(fallbackInput.effort).toBeUndefined();
+    expect(fallbackInput.thinking).toBeUndefined();
+    expect(fallbackInput.messages).toBeUndefined();
     expect(String((fetchMock.mock.calls[0] as unknown as [string])[0])).not.toContain("wavespeed");
+    expect(errorSpy).toHaveBeenCalledWith(
+      "[coproducer] Style enhancement",
+      400,
+      "overloaded",
+      "model rejected the style",
+      expect.any(Error),
+    );
+    expect(errorSpy).toHaveBeenCalledTimes(2);
   });
 
   it("returns 500 when style enhancement is empty or contains section tags", async () => {
@@ -665,10 +701,15 @@ describe("POST /api/ai/coproducer", () => {
     expect(String(url)).toContain(`/models/${STYLE_MODEL}/predictions`);
     expect(String(url)).not.toContain("wavespeed");
     const input = (requestBody(fetchMock.mock.calls[0] as unknown[]).input ?? {}) as Record<string, unknown>;
-    expect(input.system_prompt).toBe(LYRIC_SYSTEM_WITH_GENRE);
+    expect(input.system_instruction).toBe(LYRIC_SYSTEM_WITH_GENRE);
+    expect(input.system_prompt).toBeUndefined();
     expect(input.prompt).toBe('Write complete song lyrics about: "rain"');
     expect(input.temperature).toBe(0.7);
-    expect(input.max_tokens).toBe(1024);
+    expect(input.max_output_tokens).toBe(1024);
+    expect(input.max_tokens).toBeUndefined();
+    expect(input.effort).toBeUndefined();
+    expect(input.thinking).toBeUndefined();
+    expect(input.messages).toBeUndefined();
   });
 
   it("returns 500 when Claude lyrics have no section header", async () => {

@@ -16,7 +16,7 @@ import { lyricPipelineKey, logPipelineStep, logPipelineStepError } from "@/lib/p
 import { REPLICATE_GEMINI_FLASH, replicateGeminiFlashLyrics } from "@/lib/replicate-llm.server";
 import { logFailedStudioGate } from "@/lib/studio-pipeline-error";
 
-/** Gemini 2.5 Flash on Replicate. Override with COPRODUCER_REPLICATE_MODEL. */
+/** Gemini text on Replicate. Override with COPRODUCER_REPLICATE_MODEL. */
 export const COPRODUCER_REPLICATE_MODEL =
   (typeof process !== "undefined" && process.env["COPRODUCER_REPLICATE_MODEL"]?.trim()) ||
   REPLICATE_GEMINI_FLASH;

@@ -24,7 +24,7 @@ import { writeLyrics } from "@/lib/lyrics.server";
 
 const KEYS = ["LYRIC_ENGINE_API_KEY", "ENGINE_API_KEY", "REPLICATE_API_KEY", "REPLICATE_API_TOKEN"] as const;
 
-describe("Co-Producer Gemini 2.5 Flash on Replicate", () => {
+describe("Co-Producer Gemini text on Replicate", () => {
   const original = Object.fromEntries(KEYS.map((name) => [name, process.env[name]])) as Record<
     (typeof KEYS)[number],
     string | undefined
@@ -46,7 +46,11 @@ describe("Co-Producer Gemini 2.5 Flash on Replicate", () => {
     const result = await writeLyricsWithStudio("Night Drive", "Lithuanian (Lietuvių)");
 
     expect(result).toEqual({ lyrics: "[Verse 1]\nGo\n[Chorus]\nHold the line" });
-    expect(COPRODUCER_REPLICATE_MODEL).toBe("google/gemini-2.5-flash");
+    expect(COPRODUCER_REPLICATE_MODEL).toBe(
+      process.env.COPRODUCER_REPLICATE_MODEL?.trim() ||
+        process.env.REPLICATE_GEMINI_MODEL?.trim() ||
+        "google/gemini-3.5-flash",
+    );
     expect(replicateGeminiFlashLyricsMock).toHaveBeenCalledTimes(1);
     const [input] = replicateGeminiFlashLyricsMock.mock.calls[0] as [
       { prompt: string; systemInstruction: string; timeoutMs: number },
