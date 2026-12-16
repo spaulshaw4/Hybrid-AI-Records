@@ -1,5 +1,8 @@
+import { customerErrorMessage, messageOf } from "@/lib/customer-error.server";
+
 const UPLOAD_URL = "https://api.wavespeed.ai/api/v3/mureka-ai/create-upload-id";
 const MAX_BYTES = 15 * 1024 * 1024;
+const NOT_CONFIGURED = "Reference upload is not configured.";
 
 export async function POST(req: Request): Promise<Response> {
   try {
@@ -14,7 +17,9 @@ export async function POST(req: Request): Promise<Response> {
 
     const apiKey = process.env.WAVESPEED_API_KEY?.trim() ?? "";
     if (!apiKey) {
-      return Response.json({ error: "Missing WaveSpeed API key" }, { status: 500 });
+      const err = new Error(NOT_CONFIGURED);
+      console.error("[audio-reference] upload failed:", err.message, err);
+      return Response.json({ error: NOT_CONFIGURED }, { status: 500 });
     }
 
     const filename = file instanceof File && file.name ? file.name : "audio";
@@ -30,7 +35,9 @@ export async function POST(req: Request): Promise<Response> {
       data?: { upload_id?: string };
     };
     if (!res.ok || !data.data?.upload_id) {
-      return Response.json({ error: data.message || "Failed to create reference ID" }, { status: 500 });
+      const detail = data.message || "Failed to create reference ID";
+      console.error("[audio-reference] upload failed:", detail, data);
+      return Response.json({ error: customerErrorMessage(detail) }, { status: 500 });
     }
 
     return Response.json({
@@ -39,7 +46,7 @@ export async function POST(req: Request): Promise<Response> {
       filename,
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Internal server error";
-    return Response.json({ error: message }, { status: 500 });
+    console.error("[audio-reference] upload failed:", messageOf(error) || error, error);
+    return Response.json({ error: customerErrorMessage(messageOf(error)) }, { status: 500 });
   }
 }

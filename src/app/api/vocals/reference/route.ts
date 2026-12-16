@@ -1,3 +1,9 @@
+import {
+  STORAGE_NOT_CONFIGURED,
+  customerErrorMessage,
+  isMissingStorageConfig,
+  messageOf,
+} from "@/lib/customer-error.server";
 import { resolveStudioSession } from "@/lib/studio-request-auth.server";
 import { vaultAdminClient } from "@/lib/vault-admin.server";
 
@@ -79,8 +85,8 @@ export async function POST(req: Request): Promise<Response> {
       upsert: true,
     });
     if (uploadError) {
-      console.error("[reference] upload failed");
-      return Response.json({ error: "Could not store that reference." }, { status: 500 });
+      console.error("[reference] upload failed:", messageOf(uploadError), uploadError);
+      return Response.json({ error: customerErrorMessage(messageOf(uploadError)) }, { status: 500 });
     }
 
     const { data } = admin.storage.from("audio-vault").getPublicUrl(storagePath);
@@ -91,8 +97,11 @@ export async function POST(req: Request): Promise<Response> {
     }
     return Response.json({ url: publicUrl }, { status: 200 });
   } catch (err: unknown) {
-    console.error("[reference] upload failed");
-    const message = err instanceof Error && err.message.startsWith("Missing ") ? err.message : "Internal server error";
-    return Response.json({ error: message }, { status: 500 });
+    if (isMissingStorageConfig(err)) {
+      console.error("[reference] upload failed:", messageOf(err) || err, err);
+      return Response.json({ error: STORAGE_NOT_CONFIGURED }, { status: 503 });
+    }
+    console.error("[reference] upload failed:", messageOf(err) || err, err);
+    return Response.json({ error: customerErrorMessage(messageOf(err)) }, { status: 500 });
   }
 }

@@ -37,6 +37,10 @@ interface CharacterModalProps {
   selectedSourceUrl?: string | null;
 }
 
+function readApiError(payload: { error?: unknown }, fallback: string): string {
+  return typeof payload.error === "string" && payload.error.trim() ? payload.error.trim() : fallback;
+}
+
 type VaultChoice = {
   id: string;
   title: string;
@@ -502,16 +506,16 @@ export default function CharacterModal({
         body: form,
       });
       if (serial !== uploadSerialRef.current) return;
-      let payload: { url?: unknown } = {};
+      let payload: { url?: unknown; error?: unknown } = {};
       try {
         const parsed: unknown = await response.json();
-        if (parsed && typeof parsed === "object") payload = parsed as { url?: unknown };
+        if (parsed && typeof parsed === "object") payload = parsed as { url?: unknown; error?: unknown };
       } catch {
         payload = {};
       }
       const url = typeof payload.url === "string" ? payload.url.trim() : "";
       if (!response.ok || !isAudioVaultHttpsUrl(url)) {
-        setRecordError("Could not save this vocal take.");
+        setRecordError(response.ok ? "Could not save this vocal take." : readApiError(payload, "Could not save this vocal take."));
         return;
       }
       vocalReadyRef.current = true;
@@ -650,16 +654,16 @@ export default function CharacterModal({
         headers: { Authorization: `Bearer ${accessToken}` },
         body: form,
       });
-      let payload: { url?: unknown } = {};
+      let payload: { url?: unknown; error?: unknown } = {};
       try {
         const parsed: unknown = await response.json();
-        if (parsed && typeof parsed === "object") payload = parsed as { url?: unknown };
+        if (parsed && typeof parsed === "object") payload = parsed as { url?: unknown; error?: unknown };
       } catch {
         payload = {};
       }
       const url = typeof payload.url === "string" ? payload.url.trim() : "";
       if (!response.ok || !isAudioVaultHttpsUrl(url)) {
-        setUploadError("Could not save this vocal file.");
+        setUploadError(response.ok ? "Could not save this vocal file." : readApiError(payload, "Could not save this vocal file."));
         return;
       }
       publishVocal({ url, name: file.name, duration: 0, isReady: true });

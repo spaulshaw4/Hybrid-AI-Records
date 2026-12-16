@@ -395,13 +395,13 @@ describe("CharacterModal voice capture", () => {
     expect(await screen.findByText("✓ Voice Captured 21s")).toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/vocals/upload"))).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Lock In Vocal Take" }));
-    expect(await screen.findByText("Could not save this vocal take.")).toBeInTheDocument();
+    expect(await screen.findByText("row-level security")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Lock In Vocal Take" })).toBeEnabled();
     expect(screen.queryByText("Upload failed.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Could not save this vocal take.")).not.toBeInTheDocument();
     expect(screen.queryByText("✓ Uploaded & Ready")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Captured vocal")).toHaveAttribute("src", "blob:voice-take");
     expect(screen.getByTestId("selected-vocal-url")).toHaveTextContent("");
-    expect(screen.queryByText(/row-level security/)).not.toBeInTheDocument();
     expect(storageFrom).not.toHaveBeenCalled();
   });
 

@@ -1,3 +1,9 @@
+import {
+  STORAGE_NOT_CONFIGURED,
+  customerErrorMessage,
+  isMissingStorageConfig,
+  messageOf,
+} from "@/lib/customer-error.server";
 import { resolveStudioSession } from "@/lib/studio-request-auth.server";
 import { vaultAdminClient } from "@/lib/vault-admin.server";
 
@@ -35,23 +41,6 @@ type VaultAdmin = ReturnType<typeof vaultAdminClient>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function messageOf(value: unknown): string {
-  if (value instanceof Error) return value.message;
-  if (isRecord(value) && typeof value.message === "string") return value.message;
-  return "";
-}
-
-/** Client JSON keeps the storage text, with provider names removed. The raw message is logged. */
-function customerErrorMessage(message: string): string {
-  const stripped = message
-    .replace(/(?<![A-Za-z])(?:wavespeed|replicate|claude|gemini|aimusic|fish|supabase)/gi, "")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/\s+([.,;:])/g, "$1")
-    .trim();
-  if (!stripped || !/[A-Za-z0-9]/.test(stripped)) return "Internal server error";
-  return stripped;
 }
 
 function readString(value: unknown): string {
@@ -132,13 +121,13 @@ async function registerVocalTake(
       updated_at: new Date().toISOString(),
     });
     if (inserted.error) {
-      console.error("[vocals] vocal persona insert failed");
+      console.error("[vocals] vocal persona insert failed:", messageOf(inserted.error), inserted.error);
       return { ok: false };
     }
     console.log("[vocals] vocal persona inserted");
     return { ok: true, taskId };
-  } catch {
-    console.error("[vocals] vocal take registration failed");
+  } catch (err: unknown) {
+    console.error("[vocals] vocal take registration failed:", messageOf(err) || err, err);
     return { ok: false };
   }
 }
@@ -207,6 +196,10 @@ export async function POST(req: Request): Promise<Response> {
     }
     return Response.json({ url: publicUrl, fileName, taskId: registered.taskId }, { status: 200 });
   } catch (err: unknown) {
+    if (isMissingStorageConfig(err)) {
+      console.error("[vocals] reference upload failed:", messageOf(err) || err, err);
+      return Response.json({ error: STORAGE_NOT_CONFIGURED }, { status: 503 });
+    }
     if (err instanceof Error) {
       console.error("[vocals] reference upload failed:", err.message, err);
       return Response.json({ error: customerErrorMessage(err.message) }, { status: 500 });

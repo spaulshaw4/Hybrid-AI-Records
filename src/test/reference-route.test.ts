@@ -45,7 +45,9 @@ describe("POST /api/reference", () => {
     const res = await POST(referenceRequest(form));
 
     expect(res.status).toBe(500);
-    await expect(res.json()).resolves.toEqual({ error: "Missing WaveSpeed API key" });
+    const body = (await res.json()) as { error: string };
+    expect(body).toEqual({ error: "Reference upload is not configured." });
+    expect(body.error).not.toMatch(/wavespeed/i);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

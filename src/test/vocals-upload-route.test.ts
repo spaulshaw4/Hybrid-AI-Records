@@ -296,6 +296,21 @@ describe("POST /api/vocals/upload", () => {
     expect(uploadMock).not.toHaveBeenCalled();
   });
 
+  it("returns 503 when storage is not configured", async () => {
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_URL;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await POST(uploadRequest(wavBytes()));
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string };
+    expect(body).toEqual({ error: "Storage is not configured." });
+    expect(JSON.stringify(body)).not.toMatch(/supabase/i);
+    expect(uploadMock).not.toHaveBeenCalled();
+    expect(errorSpy.mock.calls.some((call) => call[0] === "[vocals] reference upload failed:")).toBe(true);
+  });
+
   it("returns the storage error message when the reference upload fails", async () => {
     const uploadError = { message: "new row violates row-level security", statusCode: "403" };
     uploadMock.mockResolvedValue({ data: null, error: uploadError });

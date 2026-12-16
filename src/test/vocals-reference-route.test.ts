@@ -149,4 +149,32 @@ describe("POST /api/vocals/reference", () => {
     await expect(rejected.json()).resolves.toEqual({ error: "File empty or exceeds 50MB limit" });
     expect(uploadMock).not.toHaveBeenCalled();
   });
+
+  it("returns the storage error with the provider name removed", async () => {
+    const uploadError = { message: "Supabase storage rejected the object", statusCode: "500" };
+    uploadMock.mockResolvedValue({ data: null, error: uploadError });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await POST(uploadRequest(wavBytes()));
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as { error: string };
+    expect(body).toEqual({ error: "storage rejected the object" });
+    expect(body.error).not.toMatch(/supabase/i);
+    expect(errorSpy).toHaveBeenCalledWith("[reference] upload failed:", uploadError.message, uploadError);
+  });
+
+  it("returns 503 when storage is not configured", async () => {
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_URL;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await POST(uploadRequest(wavBytes()));
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { error: string };
+    expect(body).toEqual({ error: "Storage is not configured." });
+    expect(JSON.stringify(body)).not.toMatch(/supabase/i);
+    expect(uploadMock).not.toHaveBeenCalled();
+    expect(errorSpy.mock.calls.some((call) => call[0] === "[reference] upload failed:")).toBe(true);
+  });
 });
