@@ -13,14 +13,6 @@ const TASK_ID = /^[A-Za-z0-9_-]+$/;
 
 type SyncBody = { statusCode: number; body: Record<string, unknown> };
 
-function isUnauthorized(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const name = (err as { name?: string }).name;
-  const status = (err as { status?: number }).status;
-  const message = err instanceof Error ? err.message : "";
-  return name === "UnauthorizedSessionError" || status === 401 || message === "Unauthorized session";
-}
-
 function hasBearer(req: Request): boolean {
   const header = req.headers.get("authorization");
   if (!header?.startsWith("Bearer ")) return false;
@@ -127,11 +119,9 @@ export async function POST(req: Request): Promise<Response> {
     const session = await resolveStudioSession(req);
     userId = session.userId.trim();
   } catch (err: unknown) {
-    if (isUnauthorized(err)) {
-      return Response.json({ error: "Unauthorized session" }, { status: 401 });
-    }
     const message = err instanceof Error ? err.message : "Unauthorized session";
-    return Response.json({ error: publicError(message) }, { status: 500 });
+    console.error(401, message, err);
+    return Response.json({ error: "Unauthorized session" }, { status: 401 });
   }
   if (!userId || userId === "guest_user") {
     return Response.json({ error: "Unauthorized session" }, { status: 401 });

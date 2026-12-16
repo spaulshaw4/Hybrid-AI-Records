@@ -1,3 +1,4 @@
+import { customerErrorMessage } from "@/lib/customer-error.server";
 import { resolveStudioSession } from "@/lib/studio-request-auth.server";
 
 function isUnauthorized(err: unknown): boolean {
@@ -41,11 +42,13 @@ export async function GET(req: Request): Promise<Response> {
       .eq("user_id", userId)
       .maybeSingle();
     if (error) {
-      return Response.json({ error: error.message }, { status: 500 });
+      console.error(500, error.message, error);
+      return Response.json({ error: customerErrorMessage(error.message) }, { status: 500 });
     }
     return Response.json({ balance: data?.balance ?? 0 });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to load token balance";
-    return Response.json({ error: message }, { status: 500 });
+    console.error(500, message, err);
+    return Response.json({ error: customerErrorMessage(message || "Failed to load token balance") }, { status: 500 });
   }
 }

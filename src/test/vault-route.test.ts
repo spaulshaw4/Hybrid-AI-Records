@@ -80,7 +80,7 @@ describe("GET /api/vault", () => {
 
     expect(createClientMock).not.toHaveBeenCalled();
     expect(res.status).toBe(500);
-    await expect(res.json()).resolves.toEqual({ error: "Supabase is not configured" });
+    await expect(res.json()).resolves.toEqual({ error: "Storage is not configured." });
   });
 
   it("returns 401 and does not read vaulted_tracks without a bearer session", async () => {

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Check } from "lucide-react";
 
-import { supabase } from "@/integrations/supabase/client";
+import { requireActionSession } from "@/lib/studio-action-session";
 import { SUBSCRIPTION_TIERS, type SubscriptionTierId } from "@/lib/subscription-plans";
 
 const SIGN_IN_REQUIRED = "Please sign in to subscribe.";
@@ -78,18 +78,16 @@ export function SubscriptionPlans() {
     setLoadingTier(tier);
     let leaving = false;
     try {
-      const { data } = await supabase.auth.getSession();
-      const userId = data.session?.user?.id ?? "";
-      const accessToken = data.session?.access_token?.trim() ?? "";
-      if (!userId || userId === "guest_user" || !accessToken) {
-        setError(SIGN_IN_REQUIRED);
+      const session = await requireActionSession(SIGN_IN_REQUIRED);
+      if (!session.ok) {
+        setError(session.message);
         return;
       }
       const res = await fetch("/api/stripe/create-checkout", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
+          Authorization: `Bearer ${session.accessToken}`,
         },
         body: JSON.stringify({ tier }),
       });

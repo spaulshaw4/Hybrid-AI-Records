@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { supabase } from "@/integrations/supabase/client";
+import { requireActionSession } from "@/lib/studio-action-session";
 
 interface BuyTokensModalProps {
   isOpen: boolean;
@@ -46,46 +46,40 @@ const PACKS: Array<{
 
 export default function BuyTokensModal({ isOpen, onClose }: BuyTokensModalProps) {
   const [loadingTier, setLoadingTier] = useState<TokenTier | null>(null);
+  const [error, setError] = useState("");
   if (!isOpen) return null;
 
   const busy = loadingTier !== null;
 
   const handleCheckout = async (tier: TokenTier) => {
-    let userId = "";
-    let accessToken = "";
-    try {
-      const { data } = await supabase.auth.getSession();
-      userId = data.session?.user?.id ?? "";
-      accessToken = data.session?.access_token ?? "";
-    } catch {
-      userId = "";
-    }
-    if (!userId || userId === "guest_user") {
-      window.location.href = "/auth?next=/engine";
-      return;
-    }
-
+    setError("");
     setLoadingTier(tier);
+    let leaving = false;
     try {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${accessToken}`,
-      };
+      const session = await requireActionSession("Sign in to buy tokens.");
+      if (!session.ok) {
+        setError(session.message);
+        return;
+      }
       const res = await fetch("/api/billing/checkout", {
         method: "POST",
-        headers,
-        body: JSON.stringify({ tier, userId }),
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.accessToken}`,
+        },
+        body: JSON.stringify({ tier }),
       });
       const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
       if (data.url) {
+        leaving = true;
         window.location.href = data.url;
         return;
       }
-      alert(data.error || "Unable to start checkout session.");
-      setLoadingTier(null);
+      setError(data.error || "Unable to start checkout session.");
     } catch {
-      alert("Network error connecting to billing service.");
-      setLoadingTier(null);
+      setError("Network error connecting to billing service.");
+    } finally {
+      if (!leaving) setLoadingTier(null);
     }
   };
 
@@ -153,6 +147,11 @@ export default function BuyTokensModal({ isOpen, onClose }: BuyTokensModalProps)
         <p style={{ margin: 0, fontSize: 13, color: "#94a3b8", lineHeight: 1.45 }}>
           1 Token = 1 Master Release Track (WAV + MP3).
         </p>
+        {error ? (
+          <p role="alert" style={{ margin: 0, fontSize: 13, fontWeight: 600, color: "#fda4af" }}>
+            {error}
+          </p>
+        ) : null}
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           {PACKS.map((pack) => (
             <button

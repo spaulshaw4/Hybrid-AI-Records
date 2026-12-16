@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import Stripe from "stripe";
+import { customerErrorMessage } from "@/lib/customer-error.server";
 import { resolveStudioSession, unauthorizedSessionResponse } from "@/lib/studio-request-auth.server";
 import { defaultSiteOrigin } from "@/lib/site-origin.server";
 
@@ -53,8 +54,21 @@ export async function POST(req: Request): Promise<Response> {
     return unauthorizedSessionResponse();
   }
 
+  let body: { sampleAudioUrl?: unknown };
   try {
-    const body = (await req.json()) as { sampleAudioUrl?: unknown };
+    const parsed: unknown = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      console.error(400, "A stored voice sample is required before checkout.", parsed);
+      return Response.json({ error: "A stored voice sample is required before checkout." }, { status: 400 });
+    }
+    body = parsed;
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Checkout request must be JSON.";
+    console.error(400, message, err);
+    return Response.json({ error: "Checkout request must be JSON." }, { status: 400 });
+  }
+
+  try {
     const sampleAudioUrl = typeof body.sampleAudioUrl === "string" ? body.sampleAudioUrl.trim() : "";
     const samplePath = voiceSamplePath(sampleAudioUrl, sessionUserId);
     if (!samplePath) {
@@ -114,6 +128,10 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ url: checkout.url });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Checkout failed";
-    return Response.json({ error: message }, { status: 500 });
+    console.error(500, message, err);
+    const safe = /service[_ -]?role|secret|api[_-]?key|supabase/i.test(message)
+      ? "Checkout could not be started."
+      : customerErrorMessage(message || "Checkout failed");
+    return Response.json({ error: safe }, { status: 500 });
   }
 }

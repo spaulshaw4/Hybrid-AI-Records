@@ -3,8 +3,8 @@ import { useState, type CSSProperties, type FormEvent } from "react";
 import { type TrackTemplate } from "@/data/murekaTemplates";
 import { ReferenceModal } from "@/components/studio/ReferenceModal";
 import { TemplatesModal } from "@/components/studio/TemplatesModal";
-import { supabase } from "@/integrations/supabase/client";
 import { publicErrorMessage } from "@/lib/public-error";
+import { requireActionSession } from "@/lib/studio-action-session";
 
 export type GeneratePayload = {
   title: string;
@@ -60,18 +60,16 @@ export function MurekaStudioForm({ onGenerate, isLoading, enrolledVoice = null }
     setEnhancing(true);
     setEnhanceError("");
     try {
-      let accessToken = "";
-      try {
-        const { data } = await supabase.auth.getSession();
-        accessToken = data.session?.access_token?.trim() ?? "";
-      } catch {
-        accessToken = "";
+      const session = await requireActionSession("Sign in to continue.");
+      if (!session.ok) {
+        setEnhanceError(session.message);
+        return;
       }
       const res = await fetch("/api/ai/coproducer", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          Authorization: `Bearer ${session.accessToken}`,
         },
         body: JSON.stringify({
           action: "enhance_style",

@@ -5,8 +5,8 @@ import MyPromptsModal, { type SavedPromptItem } from "@/components/studio/MyProm
 import TemplatesModal from "@/components/studio/TemplatesModal";
 import { DurationSlider } from "@/components/studio/DurationSlider";
 import { isAudioVaultHttpsUrl } from "@/components/studio/CharacterModal";
-import { supabase } from "@/integrations/supabase/client";
 import type { TrackTemplate } from "@/data/murekaTemplates";
+import { requireActionSession } from "@/lib/studio-action-session";
 import { LYRICS_MAX_CHARS } from "@/lib/validation-error";
 
 const PROMPT_RECORDS_KEY = "hybrid_prompt_records";
@@ -137,23 +137,17 @@ type CoproducerData = {
   message?: string;
 };
 
-async function studioBearer(): Promise<string> {
-  try {
-    const { data } = await supabase.auth.getSession();
-    return data.session?.access_token?.trim() ?? "";
-  } catch {
-    return "";
-  }
-}
-
 /** Same coproducer POST shape EnginePage uses: action, body keys, bearer, non-JSON errors. */
 async function postCoproducer(body: Record<string, string>): Promise<CoproducerData> {
-  const accessToken = await studioBearer();
+  const session = await requireActionSession("Sign in to continue.");
+  if (!session.ok) {
+    throw new Error(session.message);
+  }
   const res = await fetch("/api/ai/coproducer", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      Authorization: `Bearer ${session.accessToken}`,
     },
     body: JSON.stringify(body),
   });
@@ -385,13 +379,16 @@ export function VocalStudioTab({
     const referenceAudioUrl =
       reference?.vocalAudioUrl && isAudioVaultHttpsUrl(reference.vocalAudioUrl) ? reference.vocalAudioUrl.trim() : "";
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const accessToken = sessionData.session?.access_token?.trim() ?? "";
+      const session = await requireActionSession("Sign in to continue.");
+      if (!session.ok) {
+        setError(session.message);
+        return;
+      }
       const res = await fetch("/api/vocals/generate", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          Authorization: `Bearer ${session.accessToken}`,
         },
         body: JSON.stringify({
           title,

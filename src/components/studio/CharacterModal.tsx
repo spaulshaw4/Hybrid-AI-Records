@@ -3,7 +3,9 @@ import { createPortal } from "react-dom";
 import { AudioWaveform, Mic, X } from "lucide-react";
 
 import { supabase } from "@/integrations/supabase/client";
+import { publicErrorMessage } from "@/lib/public-error";
 import { safeCloseAudioContext } from "@/lib/safe-media";
+import { reportSupabaseError, requireActionSession } from "@/lib/studio-action-session";
 
 export interface VocalCharacter {
   id: string;
@@ -49,7 +51,7 @@ type VaultChoice = {
 
 type VaultPage = PromiseLike<{
   data: Array<Record<string, unknown>> | null;
-  error: { message: string } | null;
+  error: { code?: string; message?: string; details?: string } | null;
 }>;
 
 type VaultOrdered = {
@@ -260,25 +262,27 @@ function choiceFromRow(row: Record<string, unknown>): VaultChoice | null {
 }
 
 async function loadVaultChoices(): Promise<VaultChoice[]> {
-  const { data: sessionData } = await supabase.auth.getSession();
-  const sessionUser = sessionData.session?.user;
-  const accessToken = sessionData.session?.access_token?.trim() ?? "";
+  const session = await requireActionSession("Sign in to open your vault.");
+  if (!session.ok) {
+    throw new Error(session.message);
+  }
   let rows: Array<Record<string, unknown>> = [];
-  if (sessionUser?.id) {
-    const query = await (supabase as unknown as { from: (table: string) => VaultQuery })
-      .from("vaulted_tracks")
-      .select("id, title, prompt, wav_url, mp3_url, created_at, user_id")
-      .eq("user_id", sessionUser.id)
-      .order("created_at", { ascending: false })
-      .limit(20);
-    if (!query.error && Array.isArray(query.data) && query.data.length > 0) {
-      rows = query.data;
-    }
+  const query = await (supabase as unknown as { from: (table: string) => VaultQuery })
+    .from("vaulted_tracks")
+    .select("id, title, prompt, wav_url, mp3_url, created_at, user_id")
+    .eq("user_id", session.userId)
+    .order("created_at", { ascending: false })
+    .limit(20);
+  if (query.error) {
+    throw new Error(reportSupabaseError(query.error, "Could not load the vault."));
+  }
+  if (Array.isArray(query.data) && query.data.length > 0) {
+    rows = query.data;
   }
   if (rows.length === 0) {
-    const response = accessToken
-      ? await fetch("/api/vault", { headers: { Authorization: `Bearer ${accessToken}` } })
-      : await fetch("/api/vault");
+    const response = await fetch("/api/vault", {
+      headers: { Authorization: `Bearer ${session.accessToken}` },
+    });
     if (!response.ok) throw new Error("Could not load the vault.");
     const payload: unknown = await response.json();
     rows =
@@ -414,10 +418,11 @@ export default function CharacterModal({
       .then((choices) => {
         if (!cancelled) setVaultTracks(choices);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (!cancelled) {
           setVaultTracks([]);
-          setVaultError("Could not load the vault.");
+          const message = err instanceof Error ? err.message : "";
+          setVaultError(publicErrorMessage(message, "Could not load the vault."));
         }
       })
       .finally(() => {
@@ -482,13 +487,13 @@ export default function CharacterModal({
     setVocalReady(false);
     setRecordError("");
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
+      const session = await requireActionSession("Sign in to upload a vocal.");
       if (serial !== uploadSerialRef.current) return;
-      const accessToken = sessionData.session?.access_token?.trim() ?? "";
-      if (!accessToken) {
-        setRecordError("Sign in to upload a vocal.");
+      if (!session.ok) {
+        setRecordError(session.message);
         return;
       }
+      const accessToken = session.accessToken;
       const wavBytes = new Uint8Array(await take.blob.arrayBuffer());
       if (serial !== uploadSerialRef.current) return;
       const riff = String.fromCharCode(wavBytes[0] ?? 0, wavBytes[1] ?? 0, wavBytes[2] ?? 0, wavBytes[3] ?? 0);
@@ -640,13 +645,12 @@ export default function CharacterModal({
     setUploading(true);
     setUploadError("");
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const accessToken = sessionData.session?.access_token?.trim() ?? "";
-      const userId = sessionData.session?.user?.id?.trim() ?? "";
-      if (!accessToken || !userId) {
-        setUploadError("Sign in to upload a vocal.");
+      const session = await requireActionSession("Sign in to upload a vocal.");
+      if (!session.ok) {
+        setUploadError(session.message);
         return;
       }
+      const accessToken = session.accessToken;
       const form = new FormData();
       form.append("audio", file);
       const response = await fetch("/api/vocals/upload", {

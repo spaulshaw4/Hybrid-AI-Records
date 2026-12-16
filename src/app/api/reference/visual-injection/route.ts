@@ -87,7 +87,14 @@ export async function POST(req: Request): Promise<Response> {
       return Response.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const formData = await req.formData();
+    let formData: FormData;
+    try {
+      formData = await req.formData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Missing image file";
+      console.error(400, message, err);
+      return Response.json({ error: "Missing image file" }, { status: 400 });
+    }
     const uploaded = formData.get("file");
     if (!(uploaded instanceof Blob)) {
       return Response.json({ error: "Missing image file" }, { status: 400 });

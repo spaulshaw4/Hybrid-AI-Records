@@ -75,3 +75,5 @@ BEGIN
   CREATE INDEX IF NOT EXISTS vocal_personas_user_id_idx
     ON public.vocal_personas (user_id);
 END $$;
+
+NOTIFY pgrst, 'reload schema';

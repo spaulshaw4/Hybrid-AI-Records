@@ -30,6 +30,7 @@ import { waitForVaultedTrack } from "@/lib/wavespeed-track-client";
 
 import { supabase } from "@/integrations/supabase/client";
 import { DEV_TEST_TOKEN_BALANCE, isDevAuthBypass } from "@/lib/dev-auth";
+import { requireActionSession } from "@/lib/studio-action-session";
 
 /** Temporary live-test escape hatch — set in DevTools: localStorage.hybrid:allowTokenless = "1" */
 function allowTokenlessGenerate(): boolean {
@@ -2474,15 +2475,25 @@ export function AudioStudio() {
       toast.error("Sign in to generate a master track.");
       return;
     }
+    runningRef.current = true;
+    const sessionGate = await requireActionSession("Sign in to generate a master track.");
+    if (!sessionGate.ok && (sessionGate.reason === "error" || !isDevAuthBypass())) {
+      runningRef.current = false;
+      toast.error(sessionGate.message);
+      return;
+    }
     if (!canProceed) {
+      runningRef.current = false;
       toast.error(STEP1_INCOMPLETE_MESSAGE);
       return;
     }
     if (!styleLine) {
+      runningRef.current = false;
       toast.error("Please select a core style or genre for the track.");
       return;
     }
     if (lyrics.trim().length > LYRICS_MAX_CHARS) {
+      runningRef.current = false;
       toast.error(LYRICS_TOO_LONG_MESSAGE);
       return;
     }
@@ -2499,12 +2510,14 @@ export function AudioStudio() {
         customVoiceId: voiceId,
       });
     } catch (err) {
+      runningRef.current = false;
       toast.error(err instanceof Error ? err.message : STUDIO_CUSTOM_CONSENT_REQUIRED);
       return;
     }
     // A failed balance read leaves `balance` unknown (null). Never treat that
     // as "no tokens" — re-check with the server before blocking the render.
     if (!allowTokenlessGenerate() && balance !== null && balance < 1) {
+      runningRef.current = false;
       setTopUpOpen(true);
       return;
     }
@@ -2754,16 +2767,16 @@ export function AudioStudio() {
           const resolvedGender = resolvedVocalGender();
           const vocalGender =
             resolvedGender === "f" || resolvedGender === "Female" ? "female" : "male";
-          let ownerId = sessionUserId?.trim() ?? "";
-          let accessToken = "";
-          try {
-            const { data: auth } = await supabase.auth.getSession();
-            const liveId = auth.session?.user?.id?.trim() ?? "";
-            accessToken = auth.session?.access_token?.trim() ?? "";
-            if (liveId) ownerId = liveId;
-          } catch {
-            /* keep the id already held in state */
+          const session = await requireActionSession("Sign in to generate a master track.");
+          if (!session.ok) {
+            if (session.reason === "error" || !isDevAuthBypass()) {
+              const failure = new Error(session.message);
+              failure.name = "CreateResponseError";
+              throw failure;
+            }
           }
+          const ownerId = session.ok ? session.userId : "";
+          const accessToken = session.ok ? session.accessToken : "";
           if (ownerId && ownerId !== sessionUserId) setSessionUserId(ownerId);
           const response = await fetch("/api/generate", {
             method: "POST",

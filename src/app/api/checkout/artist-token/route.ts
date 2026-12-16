@@ -50,7 +50,19 @@ export async function POST(req: Request): Promise<Response> {
       return Response.json({ error: SIGN_IN_REQUIRED }, { status: 401 });
     }
 
-    const body = (await req.json()) as { artistId?: unknown; trackId?: unknown };
+    let body: { artistId?: unknown; trackId?: unknown };
+    try {
+      const parsed: unknown = await req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        console.error(400, "artistId and trackId are required.", parsed);
+        return Response.json({ error: MISSING_TARGET }, { status: 400 });
+      }
+      body = parsed;
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Checkout request must be JSON.";
+      console.error(400, message, err);
+      return Response.json({ error: "Checkout request must be JSON." }, { status: 400 });
+    }
     const artistId = checkoutField(body.artistId);
     const trackId = checkoutField(body.trackId);
     if (!artistId || !trackId) {
@@ -93,7 +105,7 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ url: checkout.url });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "";
-    console.error("[artist-token checkout] failed");
+    console.error(500, message || "Could not start checkout.", err);
     const safe =
       message && !/supabase|service[_ -]?role|secret|sk_live|sk_test|whsec_/i.test(message)
         ? message

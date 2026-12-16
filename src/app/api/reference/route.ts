@@ -6,7 +6,14 @@ const NOT_CONFIGURED = "Reference upload is not configured.";
 
 export async function POST(req: Request): Promise<Response> {
   try {
-    const formData = await req.formData();
+    let formData: FormData;
+    try {
+      formData = await req.formData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Audio file is required";
+      console.error(400, message, err);
+      return Response.json({ error: "Audio file is required" }, { status: 400 });
+    }
     const file = formData.get("file");
     if (!(file instanceof Blob)) {
       return Response.json({ error: "Audio file is required" }, { status: 400 });

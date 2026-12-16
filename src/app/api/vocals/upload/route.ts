@@ -149,7 +149,14 @@ export async function POST(req: Request): Promise<Response> {
       return Response.json({ error: "Invalid session" }, { status: 401 });
     }
 
-    const formData = await req.formData();
+    let formData: FormData;
+    try {
+      formData = await req.formData();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "No audio file provided";
+      console.error(400, message, err);
+      return Response.json({ error: "No audio file provided" }, { status: 400 });
+    }
     const file = formData.get("audio");
     if (!(file instanceof Blob)) {
       return Response.json({ error: "No audio file provided" }, { status: 400 });

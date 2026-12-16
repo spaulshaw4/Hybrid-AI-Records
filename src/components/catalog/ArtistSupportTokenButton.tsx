@@ -1,7 +1,7 @@
 import { useState, type MouseEvent } from "react";
 import { Loader2 } from "lucide-react";
 
-import { supabase } from "@/integrations/supabase/client";
+import { requireActionSession } from "@/lib/studio-action-session";
 
 const SIGN_IN = "Please sign in to support this artist.";
 
@@ -42,18 +42,16 @@ export function ArtistSupportTokenButton({
     setPending(true);
     let leaving = false;
     try {
-      const { data } = await supabase.auth.getSession();
-      const userId = data.session?.user?.id ?? "";
-      const accessToken = data.session?.access_token?.trim() ?? "";
-      if (!userId || userId === "guest_user" || !accessToken) {
-        setError(SIGN_IN);
+      const session = await requireActionSession(SIGN_IN);
+      if (!session.ok) {
+        setError(session.message);
         return;
       }
       const res = await fetch("/api/checkout/artist-token", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
+          Authorization: `Bearer ${session.accessToken}`,
         },
         body: JSON.stringify({ artistId, trackId }),
       });

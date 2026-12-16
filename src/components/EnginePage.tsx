@@ -24,6 +24,7 @@ import {
 } from "@/components/studio/VocalStudioTab";
 import { MUREKA_TEMPLATES, type TrackTemplate } from "@/data/murekaTemplates";
 import { LYRICS_MAX_CHARS } from "@/lib/validation-error";
+import { reportSupabaseError, requireActionSession } from "@/lib/studio-action-session";
 import { safeCloseAudioContext } from "@/lib/safe-media";
 import { waitForVaultedTrack } from "@/lib/wavespeed-track-client";
 
@@ -1133,20 +1134,13 @@ export function EnginePage({ embedded = false }: { embedded?: boolean } = {}) {
         console.error("[AudioRef] refusing upload:", reason, body.size, body.type);
         throw new Error(reason);
       }
-      let accessToken = "";
-      let userId = "";
-      try {
-        const { data } = await supabase.auth.getSession();
-        accessToken = data.session?.access_token?.trim() ?? "";
-        userId = data.session?.user?.id?.trim() ?? "";
-      } catch {
-        accessToken = "";
-        userId = "";
+      const session = await requireActionSession("Sign in to continue.");
+      if (!session.ok) {
+        if (referenceAnalysisSeq.current === seq) setErrorMessage(session.message);
+        return;
       }
-      if (!accessToken || !userId) {
-        console.error("[AudioRef] gate failed: no session / no user id");
-        throw new Error("no session / no user id");
-      }
+      const accessToken = session.accessToken;
+      const userId = session.userId;
       const safeName = safeReferenceName(staged.name || "reference", "wav");
       const filePath = `references/${userId}/${Date.now()}-${safeName}`;
       const { error: uploadError } = await supabase.storage.from("audio-vault").upload(filePath, body, {
@@ -1155,8 +1149,9 @@ export function EnginePage({ embedded = false }: { embedded?: boolean } = {}) {
         upsert: false,
       });
       if (uploadError) {
-        console.error("[AudioRef] Supabase upload failed:", uploadError);
-        throw new Error("Supabase upload failed.");
+        const message = reportSupabaseError(uploadError, "Could not read that reference.");
+        if (referenceAnalysisSeq.current === seq) setErrorMessage(message);
+        return;
       }
       const { data } = supabase.storage.from("audio-vault").getPublicUrl(filePath);
       const rawUrl = typeof data?.publicUrl === "string" ? data.publicUrl.trim() : "";
@@ -1243,18 +1238,16 @@ export function EnginePage({ embedded = false }: { embedded?: boolean } = {}) {
     setIsInjectingVisual(true);
     setErrorMessage(null);
     try {
-      let accessToken = "";
-      try {
-        const { data } = await supabase.auth.getSession();
-        accessToken = data.session?.access_token?.trim() ?? "";
-      } catch {
-        accessToken = "";
+      const session = await requireActionSession("Sign in to continue.");
+      if (!session.ok) {
+        if (visualAnalysisSeq.current === seq) setErrorMessage(session.message);
+        return;
       }
       const body = new FormData();
       body.append("file", file, file.name || "image.png");
       const response = await fetch("/api/reference/visual-injection", {
         method: "POST",
-        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+        headers: { Authorization: `Bearer ${session.accessToken}` },
         body,
       });
       const raw = await response.text();
@@ -1325,18 +1318,14 @@ export function EnginePage({ embedded = false }: { embedded?: boolean } = {}) {
     setErrorMessage(null);
     console.log("READY TO DISPATCH:", { title, prompt: styleValue, lyrics: lyricValue, duration });
     console.log("=== SENDING TO BACKEND ===", { prompt: styleValue, lyrics: lyricValue, duration, title: songTitle });
-    let ownerId = authUserId?.trim() ?? "";
-    let accessToken = "";
     try {
-      const { data } = await supabase.auth.getSession();
-      const liveId = data.session?.user?.id?.trim() ?? "";
-      accessToken = data.session?.access_token?.trim() ?? "";
-      if (liveId) ownerId = liveId;
-    } catch {
-      /* keep the id already held in state */
-    }
-    if (ownerId && ownerId !== authUserId) setAuthUserId(ownerId);
-    try {
+      const session = await requireActionSession("Sign in to continue.");
+      if (!session.ok) {
+        setErrorMessage(session.message);
+        return;
+      }
+      const accessToken = session.accessToken;
+      if (session.userId !== authUserId) setAuthUserId(session.userId);
       if (activeTab === "easy" || activeTab === "custom") {
         const murekaBody =
           activeTab === "easy"

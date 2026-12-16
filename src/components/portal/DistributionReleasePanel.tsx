@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { requireActionSession } from "@/lib/studio-action-session";
 import {
   classifyCover,
   classifyUploadAudio,
@@ -272,17 +273,17 @@ export function DistributionReleasePanel() {
     setReceipt(readReceipt());
     let cancelled = false;
     async function load() {
-      const { data } = await supabase.auth.getSession();
-      const accessToken = data.session?.access_token?.trim() ?? "";
-      const userId = data.session?.user?.id ?? "";
-      if (!accessToken || !userId) {
+      const session = await requireActionSession("Sign in to load your mastered tracks.");
+      if (!session.ok) {
         if (!cancelled) {
           setTracks([]);
-          setTracksNote("Sign in to load your mastered tracks.");
+          setTracksNote(session.message);
           setBalance(null);
         }
         return;
       }
+      const accessToken = session.accessToken;
+      const userId = session.userId;
       const name = await readProfileName(userId);
       const tokens = await readProfileTokens(userId);
       if (!cancelled && name) {
@@ -360,14 +361,15 @@ export function DistributionReleasePanel() {
     confirmRights;
 
   async function sessionToken(): Promise<string> {
-    const { data } = await supabase.auth.getSession();
-    const userId = data.session?.user?.id ?? "";
-    const accessToken = data.session?.access_token?.trim() ?? "";
-    if (!userId || userId === "guest_user" || !accessToken) {
-      window.location.href = "/auth?next=/portal";
+    const session = await requireActionSession("Sign in to continue.");
+    if (!session.ok) {
+      setError(session.message);
+      if (session.reason === "signed-out") {
+        window.location.href = "/auth?next=/portal";
+      }
       return "";
     }
-    return accessToken;
+    return session.accessToken;
   }
 
   async function startRefill(tier: RefillTier) {

@@ -138,6 +138,9 @@ describe("EnginePage instrumental tab", () => {
 
   it("renders Instrumental, fills the vibe from a template, and posts isInstrumental", async () => {
     const user = userEvent.setup();
+    getSession.mockResolvedValue({
+      data: { session: { user: { id: "user-1" }, access_token: "session-token" } },
+    });
     render(<EnginePage />);
 
     const instrumentalVocal = screen.getByRole("button", { name: "+ Vocal" });
@@ -227,6 +230,9 @@ describe("EnginePage instrumental tab", () => {
 
   it("sends Vocals with AI to Mureka 9.5 and does not call the music API", async () => {
     const user = userEvent.setup();
+    getSession.mockResolvedValue({
+      data: { session: { user: { id: "user-1" }, access_token: "session-token" } },
+    });
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/api/vocals/generate")) return jsonResult({ success: true, taskId: "task-vocal-ai" });
@@ -1260,9 +1266,9 @@ describe("EnginePage instrumental tab", () => {
     const input = document.getElementById("ref-audio-upload") as HTMLInputElement;
     await user.upload(input, new File([bytes], "clip.wav", { type: "audio/wav" }));
     await confirmReferenceClip(user);
-    await waitFor(() => expect(screen.getByText("Could not read that reference.")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(storageError.message)).toBeInTheDocument());
     expect(upload).toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalledWith("[AudioRef] Supabase upload failed:", storageError);
+    expect(errorSpy).toHaveBeenCalledWith(undefined, storageError.message, undefined);
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/reference/audio-to-prompt"))).toBe(false);
   });
 
@@ -1279,9 +1285,8 @@ describe("EnginePage instrumental tab", () => {
     const input = document.getElementById("ref-audio-upload") as HTMLInputElement;
     await user.upload(input, new File([bytes], "clip.wav", { type: "audio/wav" }));
     await confirmReferenceClip(user);
-    await waitFor(() => expect(screen.getByText("Could not read that reference.")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Sign in to continue.")).toBeInTheDocument());
     expect(upload).not.toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalledWith("[AudioRef] gate failed: no session / no user id");
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/reference/audio-to-prompt"))).toBe(false);
 
     cleanup();

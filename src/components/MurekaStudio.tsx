@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { MurekaStudioForm, type GeneratePayload } from "@/components/studio/MurekaStudioForm";
-import { supabase } from "@/integrations/supabase/client";
+import { requireActionSession } from "@/lib/studio-action-session";
 import { waitForVaultedTrack } from "@/lib/wavespeed-track-client";
 
 const handleDownload = async (url: string, filename: string) => {
@@ -27,6 +27,7 @@ export default function MurekaStudio() {
   const [wavUrl, setWavUrl] = useState<string | null>(null);
   const [mp3Url, setMp3Url] = useState<string | null>(null);
   const [statusText, setStatusText] = useState("");
+  const [error, setError] = useState("");
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const monitorUrl = mp3Url || wavUrl || "";
 
@@ -43,25 +44,23 @@ export default function MurekaStudio() {
     setWavUrl(null);
     setMp3Url(null);
     setTitle(payload.title);
+    setError("");
     try {
-      let userId: string | null = null;
-      let accessToken = "";
-      try {
-        const { data: auth } = await supabase.auth.getSession();
-        userId = auth.session?.user?.id ?? null;
-        accessToken = auth.session?.access_token?.trim() ?? "";
-      } catch {
-        userId = null;
+      const session = await requireActionSession("Sign in to continue.");
+      if (!session.ok) {
+        setError(session.message);
+        setStatusText("");
+        return;
       }
       const res = await fetch("/api/generate", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          Authorization: `Bearer ${session.accessToken}`,
         },
         body: JSON.stringify({
           ...payload,
-          ...(userId ? { userId } : {}),
+          userId: session.userId,
         }),
       });
       const data = (await res.json()) as {
@@ -105,6 +104,11 @@ export default function MurekaStudio() {
         <MurekaStudioForm onGenerate={onGenerate} isLoading={isLoading} />
         <div style={{ background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: 8, padding: 24 }}>
           <h2 style={{ fontSize: 15, fontWeight: 700, margin: "0 0 16px" }}>Monitor & Output</h2>
+          {error ? (
+            <p role="alert" style={{ fontSize: 14, fontWeight: 600, color: "#b91c1c" }}>
+              {error}
+            </p>
+          ) : null}
           {isLoading ? (
             <p style={{ fontSize: 14, fontWeight: 600, color: "#4b5563" }}>{statusText}</p>
           ) : null}

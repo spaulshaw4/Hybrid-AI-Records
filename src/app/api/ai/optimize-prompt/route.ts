@@ -13,14 +13,27 @@ import {
  * Runs the primary Gemini text model on Replicate (LYRIC_ENGINE_API_KEY).
  */
 export async function POST(req: Request): Promise<Response> {
+  let body: {
+    userText?: string;
+    prompt?: string;
+    text?: string;
+    lyrics?: string;
+    bpm?: number;
+  };
   try {
-    const body = (await req.json()) as {
-      userText?: string;
-      prompt?: string;
-      text?: string;
-      lyrics?: string;
-      bpm?: number;
-    };
+    const parsed: unknown = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      console.error(400, "Request body must be a JSON object.", parsed);
+      return Response.json({ error: "Add a short style concept in the Style Prompt box first." }, { status: 400 });
+    }
+    body = parsed as typeof body;
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Request body must be JSON.";
+    console.error(400, message, err);
+    return Response.json({ error: "Add a short style concept in the Style Prompt box first." }, { status: 400 });
+  }
+
+  try {
     const userText = String(body.userText ?? body.prompt ?? body.text ?? "").trim();
     if (userText.length < 2) {
       return Response.json(

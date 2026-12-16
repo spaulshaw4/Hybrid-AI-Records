@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Check } from "lucide-react";
 
-import { supabase } from "@/integrations/supabase/client";
 import { PAIR_TOPUPS, type PairTopupId } from "@/lib/pair-topups";
+import { requireActionSession } from "@/lib/studio-action-session";
 import { type SingleTokenType } from "@/lib/single-tokens";
 import { SUBSCRIPTION_TIERS, type SubscriptionTierId } from "@/lib/subscription-plans";
 import { cn } from "@/lib/utils";
@@ -90,12 +90,10 @@ function usd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
-async function sessionToken(): Promise<string | null> {
-  const { data } = await supabase.auth.getSession();
-  const userId = data.session?.user?.id ?? "";
-  const accessToken = data.session?.access_token?.trim() ?? "";
-  if (!userId || userId === "guest_user" || !accessToken) return null;
-  return accessToken;
+async function sessionToken(signInMessage: string): Promise<{ token: string } | { message: string }> {
+  const session = await requireActionSession(signInMessage);
+  if (!session.ok) return { message: session.message };
+  return { token: session.accessToken };
 }
 
 function QuantityControl({
@@ -198,16 +196,16 @@ export function PlansTokensView() {
     setPending(tier);
     let leaving = false;
     try {
-      const accessToken = await sessionToken();
-      if (!accessToken) {
-        setError(SIGN_IN_REQUIRED);
+      const session = await sessionToken(SIGN_IN_REQUIRED);
+      if (!("token" in session)) {
+        setError(session.message);
         return;
       }
       const res = await fetch("/api/stripe/create-checkout", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
+          Authorization: `Bearer ${session.token}`,
         },
         body: JSON.stringify({ tier }),
       });
@@ -238,16 +236,16 @@ export function PlansTokensView() {
     setPending(tier);
     let leaving = false;
     try {
-      const accessToken = await sessionToken();
-      if (!accessToken) {
-        setError(PACK_SIGN_IN);
+      const session = await sessionToken(PACK_SIGN_IN);
+      if (!("token" in session)) {
+        setError(session.message);
         return;
       }
       const res = await fetch("/api/billing/checkout", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
+          Authorization: `Bearer ${session.token}`,
         },
         body: JSON.stringify({ tier }),
       });
@@ -278,16 +276,16 @@ export function PlansTokensView() {
     setPending(tokenType);
     let leaving = false;
     try {
-      const accessToken = await sessionToken();
-      if (!accessToken) {
-        setError(PACK_SIGN_IN);
+      const session = await sessionToken(PACK_SIGN_IN);
+      if (!("token" in session)) {
+        setError(session.message);
         return;
       }
       const res = await fetch("/api/billing/checkout", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
+          Authorization: `Bearer ${session.token}`,
         },
         body: JSON.stringify({ tokenType, quantity }),
       });

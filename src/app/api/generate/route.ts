@@ -712,9 +712,22 @@ export async function POST(req: Request): Promise<Response> {
     return Response.json({ error: "Unauthorized session" }, { status: 401 });
   }
 
+  let body: GenerateBody;
+  try {
+    const parsed: unknown = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      console.error(400, "Request body must be a JSON object.", parsed);
+      return Response.json({ error: "Request body must be a JSON object." }, { status: 400 });
+    }
+    body = parsed as GenerateBody;
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Request body must be JSON.";
+    console.error(400, message, err);
+    return Response.json({ error: "Request body must be JSON." }, { status: 400 });
+  }
+
   let chargedKey: string | null = null;
   try {
-    const body = (await req.json()) as GenerateBody;
     logGenerationBody(body);
     const {
       gender,
@@ -842,7 +855,7 @@ export async function POST(req: Request): Promise<Response> {
       await refundChargedToken(userId, key);
     }
     const message = err instanceof Error ? err.message : "";
-    console.error("[generate] submit failed", message || "error");
+    console.error(500, message || "error", err);
     return Response.json(
       { error: customerMessage(message, QUEUE_FAILED_ERROR) },
       { status: 500 },

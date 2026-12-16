@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Lock } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { isAudioVaultHttpsUrl } from "@/components/studio/CharacterModal";
+import { reportSupabaseError, requireActionSession } from "@/lib/studio-action-session";
 import { TrackActionsMenu } from "@/components/studio/TrackActionsMenu";
 import { SendVaultTrackEmailButton } from "@/components/vault/SendVaultTrackEmailButton";
 import { openSiteSignIn } from "@/components/studio/UserAuthButton";
@@ -38,7 +39,7 @@ type Props = {
 
 type VaultPage = PromiseLike<{
   data: Array<Record<string, unknown>> | null;
-  error: { message: string } | null;
+  error: { code?: string; message?: string; details?: string } | null;
 }>;
 
 type VaultOrdered = {
@@ -136,13 +137,12 @@ export function AudioVaultList({ revision, pending = [] }: Props) {
       setLoading(true);
       setError(null);
       try {
-        const { data: sessionData } = await supabase.auth.getSession();
-        const sessionUser = sessionData.session?.user;
-        const accessToken = sessionData.session?.access_token?.trim() ?? "";
-        if (!sessionUser?.id) {
+        const session = await requireActionSession(LOCKED_COPY);
+        if (!session.ok) {
           if (!cancelled) {
             setRows([]);
-            setLocked(true);
+            setLocked(session.reason === "signed-out");
+            setError(session.reason === "error" ? session.message : null);
           }
           return;
         }
@@ -150,18 +150,20 @@ export function AudioVaultList({ revision, pending = [] }: Props) {
         const query = await (supabase as unknown as { from: (table: string) => VaultQuery })
           .from("vaulted_tracks")
           .select("id, title, prompt, wav_url, mp3_url, created_at, user_id")
-          .eq("user_id", sessionUser.id)
+          .eq("user_id", session.userId)
           .order("created_at", { ascending: false })
           .limit(20);
-        if (!query.error && Array.isArray(query.data) && query.data.length > 0) {
+        if (query.error) {
+          if (!cancelled) setError(reportSupabaseError(query.error, "Could not load the vault."));
+          return;
+        }
+        if (Array.isArray(query.data) && query.data.length > 0) {
           if (!cancelled) setRows(query.data.map(cardFromRow).filter((row): row is VaultCard => row !== null));
           return;
         }
-        if (!accessToken) {
-          if (!cancelled) setRows([]);
-          return;
-        }
-        const response = await fetch("/api/vault", { headers: { Authorization: `Bearer ${accessToken}` } });
+        const response = await fetch("/api/vault", {
+          headers: { Authorization: `Bearer ${session.accessToken}` },
+        });
         if (!response.ok) throw new Error("Could not load the vault.");
         const payload: unknown = await response.json();
         const tracks =
@@ -185,11 +187,14 @@ export function AudioVaultList({ revision, pending = [] }: Props) {
     if (!window.confirm("Permanently delete this master from the vault?")) return;
     setError(null);
     try {
-      const { data: sessionData } = await supabase.auth.getSession();
-      const accessToken = sessionData.session?.access_token?.trim() ?? "";
+      const session = await requireActionSession(LOCKED_COPY);
+      if (!session.ok) {
+        setError(session.message);
+        return;
+      }
       const response = await fetch(`/api/vault/${encodeURIComponent(id)}`, {
         method: "DELETE",
-        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+        headers: { Authorization: `Bearer ${session.accessToken}` },
       });
       const raw = await response.text();
       let data: { error?: string } = {};

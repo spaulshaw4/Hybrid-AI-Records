@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { storageObjectFromUrl } from "@/lib/audio-vault";
+import { customerErrorMessage } from "@/lib/customer-error.server";
 import { resolveStudioSession, UnauthorizedSessionError } from "@/lib/studio-request-auth.server";
 
 type VaultRow = {
@@ -43,8 +44,9 @@ export async function GET(req?: Request): Promise<Response> {
     if (isUnauthorized(err)) {
       return Response.json({ error: "Unauthorized session" }, { status: 401 });
     }
-    const message = err instanceof Error ? err.message : "Supabase query failed";
-    return Response.json({ error: message }, { status: 500 });
+    const message = err instanceof Error ? err.message : "Storage query failed";
+    console.error(500, message, err);
+    return Response.json({ error: customerErrorMessage(message || "Storage query failed") }, { status: 500 });
   }
 }
 
@@ -67,7 +69,8 @@ async function sessionUserId(req?: Request): Promise<string> {
 async function readVault(req?: Request): Promise<Response> {
   const supabase = vaultClient();
   if (!supabase) {
-    return Response.json({ error: "Supabase is not configured" }, { status: 500 });
+    console.error(500, "Storage is not configured.", null);
+    return Response.json({ error: "Storage is not configured." }, { status: 500 });
   }
 
   const userId = await sessionUserId(req);
@@ -83,7 +86,8 @@ async function readVault(req?: Request): Promise<Response> {
     .limit(20);
 
   if (error) {
-    return Response.json({ error: error.message }, { status: 500 });
+    console.error(500, error.message, error);
+    return Response.json({ error: customerErrorMessage(error.message) }, { status: 500 });
   }
 
   const tracks = ((data ?? []) as VaultRow[])
@@ -180,7 +184,8 @@ export async function DELETE(req: Request): Promise<Response> {
     }
     const supabase = vaultDeleteClient();
     if (!supabase) {
-      return Response.json({ error: "Supabase is not configured" }, { status: 500 });
+      console.error(500, "Storage is not configured.", null);
+      return Response.json({ error: "Storage is not configured." }, { status: 500 });
     }
     const { data, error } = await supabase
       .from("vaulted_tracks")
@@ -189,7 +194,8 @@ export async function DELETE(req: Request): Promise<Response> {
       .eq("user_id", userId)
       .maybeSingle();
     if (error) {
-      return Response.json({ error: error.message }, { status: 500 });
+      console.error(500, error.message, error);
+      return Response.json({ error: customerErrorMessage(error.message) }, { status: 500 });
     }
     const row = (data ?? null) as OwnedVaultRow | null;
     if (!row?.id || row.user_id !== userId) {
@@ -215,14 +221,16 @@ export async function DELETE(req: Request): Promise<Response> {
       .eq("id", row.id)
       .eq("user_id", userId);
     if (deleteError) {
-      return Response.json({ error: deleteError.message }, { status: 500 });
+      console.error(500, deleteError.message, deleteError);
+      return Response.json({ error: customerErrorMessage(deleteError.message) }, { status: 500 });
     }
     return Response.json({ success: true });
   } catch (err) {
     if (isUnauthorized(err)) {
       return Response.json({ error: "Unauthorized session" }, { status: 401 });
     }
-    const message = err instanceof Error ? err.message : "Supabase query failed";
-    return Response.json({ error: message }, { status: 500 });
+    const message = err instanceof Error ? err.message : "Storage query failed";
+    console.error(500, message, err);
+    return Response.json({ error: customerErrorMessage(message || "Storage query failed") }, { status: 500 });
   }
 }

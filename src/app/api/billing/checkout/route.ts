@@ -169,13 +169,26 @@ async function pairTopupCheckout(req: Request, tier: PairTopupId): Promise<Respo
 }
 
 export async function POST(req: Request): Promise<Response> {
+  let body: {
+    tier?: unknown;
+    userId?: unknown;
+    tokenType?: unknown;
+    quantity?: unknown;
+  };
   try {
-    const body = (await req.json()) as {
-      tier?: unknown;
-      userId?: unknown;
-      tokenType?: unknown;
-      quantity?: unknown;
-    };
+    const parsed: unknown = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      console.error(400, "Checkout request must be a JSON object.", parsed);
+      return Response.json({ error: "Checkout request must be a JSON object." }, { status: 400 });
+    }
+    body = parsed;
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Checkout request must be JSON.";
+    console.error(400, message, err);
+    return Response.json({ error: "Checkout request must be JSON." }, { status: 400 });
+  }
+
+  try {
     if (requestsSingleToken(body)) {
       return await singleTokenCheckout(req, body);
     }
@@ -222,6 +235,7 @@ export async function POST(req: Request): Promise<Response> {
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "";
     console.error("[Stripe Checkout Error]:", err);
+    console.error(500, message || "Failed to create checkout session", err);
     return Response.json(
       { error: message || "Failed to create checkout session" },
       { status: 500 },
