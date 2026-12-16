@@ -3,6 +3,7 @@ import { pageHead } from "@/lib/social-meta";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { supabase } from "@/integrations/supabase/client";
 import { ensureUserProfile, stashOAuthNext } from "@/lib/ensure-user-profile";
+import { publicErrorMessage } from "@/lib/public-error";
 
 /** Only same-origin relative paths may be used as a post-login return target. */
 function safeNext(value: unknown): string | undefined {
@@ -164,20 +165,26 @@ function AuthPage() {
       return;
     }
     setOtpSending(true);
-    const { error: err } = await supabase.auth.signInWithOtp({
-      email,
-      options: { emailRedirectTo: emailReturnUrl },
-    });
-    setOtpSending(false);
-    if (err) {
-      const seconds = parseRateLimitSeconds(err.message);
-      if (seconds > 0) setOtpCountdown(seconds);
-      setError(explain(err.message));
-      return;
+    try {
+      const { error: err } = await supabase.auth.signInWithOtp({
+        email,
+        options: { emailRedirectTo: emailReturnUrl },
+      });
+      if (err) {
+        const seconds = parseRateLimitSeconds(err.message);
+        if (seconds > 0) setOtpCountdown(seconds);
+        setError(explain(publicErrorMessage(err.message, "Something went wrong. Try again.")));
+        return;
+      }
+      setOtpSent(true);
+      setOtpCountdown(60);
+      setMessage("Sign-in link sent. Open the email on this device and you'll land back here signed in.");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      setError(explain(publicErrorMessage(message, "Something went wrong. Try again.")));
+    } finally {
+      setOtpSending(false);
     }
-    setOtpSent(true);
-    setOtpCountdown(60);
-    setMessage("Sign-in link sent. Open the email on this device and you'll land back here signed in.");
   };
 
   /** Set or reset a password (Google-only accounts can use this to add one). */
@@ -189,17 +196,23 @@ function AuthPage() {
       return;
     }
     setBusy(true);
-    const { error: err } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/reset-password${
-        next ? `?next=${encodeURIComponent(next)}` : ""
-      }`,
-    });
-    setBusy(false);
-    if (err) {
-      setError(explain(err.message));
-      return;
+    try {
+      const { error: err } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/reset-password${
+          next ? `?next=${encodeURIComponent(next)}` : ""
+        }`,
+      });
+      if (err) {
+        setError(explain(publicErrorMessage(err.message, "Could not send the reset email.")));
+        return;
+      }
+      setMessage("Password reset email sent. Follow the link to set a new password.");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      setError(explain(publicErrorMessage(message, "Could not send the reset email.")));
+    } finally {
+      setBusy(false);
     }
-    setMessage("Password reset email sent. Follow the link to set a new password.");
   };
 
   const google = async () => {

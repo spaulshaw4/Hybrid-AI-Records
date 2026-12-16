@@ -2,6 +2,7 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 import { pageHead } from "@/lib/social-meta";
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { publicErrorMessage } from "@/lib/public-error";
 
 type OAuthResult = {
   data?: {
@@ -76,22 +77,27 @@ function Consent() {
   async function decide(approve: boolean) {
     setBusy(true);
     setError(null);
-    const api = oauthApi();
-    const { data, error: err } = approve
-      ? await api.approveAuthorization(authorization_id)
-      : await api.denyAuthorization(authorization_id);
-    if (err) {
+    try {
+      const api = oauthApi();
+      const { data, error: err } = approve
+        ? await api.approveAuthorization(authorization_id)
+        : await api.denyAuthorization(authorization_id);
+      if (err) {
+        setError(publicErrorMessage(err.message, "Could not finish that authorization."));
+        return;
+      }
+      const target = data?.redirect_url ?? data?.redirect_to;
+      if (!target) {
+        setError("No redirect returned by the authorization server.");
+        return;
+      }
+      window.location.href = target;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      setError(publicErrorMessage(message, "Could not finish that authorization."));
+    } finally {
       setBusy(false);
-      setError(err.message);
-      return;
     }
-    const target = data?.redirect_url ?? data?.redirect_to;
-    if (!target) {
-      setBusy(false);
-      setError("No redirect returned by the authorization server.");
-      return;
-    }
-    window.location.href = target;
   }
 
   return (

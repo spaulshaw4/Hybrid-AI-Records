@@ -3,6 +3,7 @@ import { CalendarClock, Check, Globe, Mail, Plus, RefreshCcw, Trash2 } from "luc
 import { z } from "zod";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { publicErrorMessage } from "@/lib/public-error";
 import type { ServicePackage } from "@/lib/services";
 import {
   SlotAvailabilitySummary,
@@ -269,41 +270,52 @@ export function VocalSessionScheduler({
 
 
     setBusy(true);
-    const { data: inserted, error: dbError } = await supabase
-      .from("vocal_session_requests")
-      .insert({
-      artist: parsed.data.artist,
-      email: parsed.data.email,
-      timezone: parsed.data.timezone,
-      timezone_offset_minutes: offsetMinutes,
-      package_slug: pkg?.slug ?? null,
-      package_label: pkg?.title ?? null,
-      notes: combinedNotes,
-      slots: parsed.data.slots,
-      reschedule_round: nextRound,
-      // Every reschedule points back at the original booking, which keeps its
-      // video-chat room and any confirmation already made.
-      original_request_id: booking?.requestId ?? null,
-      })
-      .select("id")
-      .single();
-    setBusy(false);
+    let insertedId: string | null = null;
+    try {
+      const { data: inserted, error: dbError } = await supabase
+        .from("vocal_session_requests")
+        .insert({
+        artist: parsed.data.artist,
+        email: parsed.data.email,
+        timezone: parsed.data.timezone,
+        timezone_offset_minutes: offsetMinutes,
+        package_slug: pkg?.slug ?? null,
+        package_label: pkg?.title ?? null,
+        notes: combinedNotes,
+        slots: parsed.data.slots,
+        reschedule_round: nextRound,
+        // Every reschedule points back at the original booking, which keeps its
+        // video-chat room and any confirmation already made.
+        original_request_id: booking?.requestId ?? null,
+        })
+        .select("id")
+        .single();
 
-    if (dbError) {
-      setError("We couldn't send your times. Please try again or email us directly.");
+      if (dbError) {
+        setError(
+          publicErrorMessage(dbError.message, "We couldn't send your times. Please try again or email us directly."),
+        );
+        return;
+      }
+      insertedId = inserted?.id ?? null;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      setError(publicErrorMessage(message, "We couldn't send your times. Please try again or email us directly."));
       return;
+    } finally {
+      setBusy(false);
     }
 
     const round: BookingRound = {
       round: nextRound,
       slots: parsed.data.slots,
       sentAt: new Date().toISOString(),
-      requestId: inserted?.id ?? null,
+      requestId: insertedId,
     };
     const nextBooking: StoredBooking = booking
       ? { ...booking, notes: parsed.data.notes ?? null, rounds: [...booking.rounds, round] }
       : {
-          requestId: inserted?.id ?? "",
+          requestId: insertedId ?? "",
           artist: parsed.data.artist,
           email: parsed.data.email,
           timezone: parsed.data.timezone,
@@ -325,8 +337,8 @@ export function VocalSessionScheduler({
 
     // Acknowledgement email is a notification, not part of the booking — a
     // failure here must never look like a lost request.
-    if (inserted?.id) {
-      void notifyVocalSessionReceived({ data: { requestId: inserted.id } }).catch(() => {});
+    if (insertedId) {
+      void notifyVocalSessionReceived({ data: { requestId: insertedId } }).catch(() => {});
     }
 
   };

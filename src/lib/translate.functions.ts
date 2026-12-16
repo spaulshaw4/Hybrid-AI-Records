@@ -12,6 +12,13 @@ import { aiChatUrl, aiFastModel, aiHeaders, hasExternalAiKey } from "@/lib/ai-pr
 const MAX_ITEMS = 120;
 const MAX_CHARS = 12_000;
 
+/** Gemini sometimes wraps JSON in a markdown fence. JSON.parse throws on that fence. */
+export function stripJsonFence(raw: string): string {
+  const text = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text);
+  return (fenced ? fenced[1] : text).trim();
+}
+
 export type TranslateResult = { texts: string[] } | { error: string };
 
 export const translateTexts = createServerFn({ method: "POST" })
@@ -64,7 +71,7 @@ export const translateTexts = createServerFn({ method: "POST" })
         choices?: Array<{ message?: { content?: string } }>;
       };
       const content = json.choices?.[0]?.message?.content ?? "";
-      const parsed = JSON.parse(content) as { items?: Array<{ i: number; text: string }> };
+      const parsed = JSON.parse(stripJsonFence(content)) as { items?: Array<{ i: number; text: string }> };
       const out = data.texts.slice();
       for (const item of parsed.items ?? []) {
         if (typeof item?.i === "number" && typeof item?.text === "string" && out[item.i] !== undefined) {

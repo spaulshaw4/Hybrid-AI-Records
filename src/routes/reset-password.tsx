@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { pageHead } from "@/lib/social-meta";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { supabase } from "@/integrations/supabase/client";
+import { publicErrorMessage } from "@/lib/public-error";
 
 /** Only same-origin relative paths may be used as a post-reset return target. */
 function safeNext(value: unknown): string | undefined {
@@ -63,23 +64,29 @@ function ResetPasswordPage() {
       return;
     }
     setBusy(true);
-    const { error: err } = await supabase.auth.updateUser({ password });
-    setBusy(false);
-    if (err) {
-      setError(err.message);
-      return;
+    try {
+      const { error: err } = await supabase.auth.updateUser({ password });
+      if (err) {
+        setError(publicErrorMessage(err.message, "Could not update that password."));
+        return;
+      }
+      // The recovery link already signed them in, so send them straight to the
+      // page they were trying to reach instead of back through sign-in.
+      if (next && next !== "/") {
+        setMessage("Password updated. Taking you back to where you left off…");
+        setTimeout(() => {
+          window.location.href = next;
+        }, 1200);
+        return;
+      }
+      setMessage("Password updated. Taking you back to sign in…");
+      setTimeout(() => navigate({ to: "/auth", replace: true }), 1200);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      setError(publicErrorMessage(message, "Could not update that password."));
+    } finally {
+      setBusy(false);
     }
-    // The recovery link already signed them in, so send them straight to the
-    // page they were trying to reach instead of back through sign-in.
-    if (next && next !== "/") {
-      setMessage("Password updated. Taking you back to where you left off…");
-      setTimeout(() => {
-        window.location.href = next;
-      }, 1200);
-      return;
-    }
-    setMessage("Password updated. Taking you back to sign in…");
-    setTimeout(() => navigate({ to: "/auth", replace: true }), 1200);
   };
 
   const resendReset = async () => {
@@ -90,18 +97,23 @@ function ResetPasswordPage() {
       return;
     }
     setResendBusy(true);
-    const { error: err } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/reset-password${
-        next ? `?next=${encodeURIComponent(next)}` : ""
-      }`,
-    });
-
-    setResendBusy(false);
-    if (err) {
-      setError(err.message);
-      return;
+    try {
+      const { error: err } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/reset-password${
+          next ? `?next=${encodeURIComponent(next)}` : ""
+        }`,
+      });
+      if (err) {
+        setError(publicErrorMessage(err.message, "Could not send a new reset link."));
+        return;
+      }
+      setMessage("New reset link sent. Check your inbox and open the link on this page.");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      setError(publicErrorMessage(message, "Could not send a new reset link."));
+    } finally {
+      setResendBusy(false);
     }
-    setMessage("New reset link sent. Check your inbox and open the link on this page.");
   };
 
   return (

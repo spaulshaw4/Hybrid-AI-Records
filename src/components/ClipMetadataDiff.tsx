@@ -38,11 +38,16 @@ export function ClipMetadataDiff({ voice }: { voice: VoiceProfile }) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    void loadClipSidecar(voice.sample_url).then((result) => {
-      if (cancelled) return;
-      setLoad(result);
-      setLoading(false);
-    });
+    void (async () => {
+      try {
+        const result = await loadClipSidecar(voice.sample_url);
+        if (!cancelled) setLoad(result);
+      } catch {
+        if (!cancelled) setLoad({ status: "unreadable" });
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
     return () => {
       cancelled = true;
     };

@@ -3,6 +3,8 @@ import { useState, type CSSProperties, type FormEvent } from "react";
 import { type TrackTemplate } from "@/data/murekaTemplates";
 import { ReferenceModal } from "@/components/studio/ReferenceModal";
 import { TemplatesModal } from "@/components/studio/TemplatesModal";
+import { supabase } from "@/integrations/supabase/client";
+import { publicErrorMessage } from "@/lib/public-error";
 
 export type GeneratePayload = {
   title: string;
@@ -44,11 +46,65 @@ export function MurekaStudioForm({ onGenerate, isLoading, enrolledVoice = null }
   const [isTemplatesOpen, setIsTemplatesOpen] = useState(false);
   const [isReferenceOpen, setIsReferenceOpen] = useState(false);
   const [reference, setReference] = useState<{ id: string; name: string } | null>(null);
+  const [enhancing, setEnhancing] = useState(false);
+  const [enhanceError, setEnhanceError] = useState("");
 
   function handleApplyTemplate(template: TrackTemplate) {
     setPrompt(template.prompt);
     setGender(template.recommendedGender);
     setIsInstrumental(template.isInstrumentalDefault);
+  }
+
+  async function handleEnhance() {
+    if (enhancing) return;
+    setEnhancing(true);
+    setEnhanceError("");
+    try {
+      let accessToken = "";
+      try {
+        const { data } = await supabase.auth.getSession();
+        accessToken = data.session?.access_token?.trim() ?? "";
+      } catch {
+        accessToken = "";
+      }
+      const res = await fetch("/api/ai/coproducer", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
+        body: JSON.stringify({
+          action: "enhance_style",
+          prompt,
+          lyrics: isInstrumental ? "" : lyrics,
+        }),
+      });
+      const rawText = await res.text();
+      let data: { style?: string; prompt?: string; error?: string; message?: string } = {};
+      try {
+        const parsed: unknown = JSON.parse(rawText);
+        if (parsed && typeof parsed === "object") {
+          data = parsed as { style?: string; prompt?: string; error?: string; message?: string };
+        }
+      } catch {
+        throw new Error("AI request failed.");
+      }
+      const enhanced = (data.style || data.prompt || "").trim();
+      if (!res.ok || !enhanced) {
+        throw new Error(
+          publicErrorMessage(
+            data.error || data.message || "",
+            res.ok ? "Style enhancement returned an empty prompt." : "AI request failed.",
+          ),
+        );
+      }
+      setPrompt(enhanced);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "";
+      setEnhanceError(publicErrorMessage(message, "AI request failed."));
+    } finally {
+      setEnhancing(false);
+    }
   }
 
   async function handleSubmit(event: FormEvent) {
@@ -127,10 +183,20 @@ export function MurekaStudioForm({ onGenerate, isLoading, enrolledVoice = null }
         <button type="button" onClick={() => setIsReferenceOpen(true)} style={{ cursor: "pointer", fontWeight: 700 }}>
           Reference
         </button>
-        <button type="button" style={{ cursor: "pointer", fontWeight: 700 }}>
-          ✨ Enhance
+        <button
+          type="button"
+          disabled={enhancing}
+          onClick={() => void handleEnhance()}
+          style={{ cursor: "pointer", fontWeight: 700 }}
+        >
+          {enhancing ? "Enhancing..." : "✨ Enhance"}
         </button>
       </div>
+      {enhanceError ? (
+        <p role="alert" style={{ margin: 0, color: "#f87171", fontSize: 13 }}>
+          {enhanceError}
+        </p>
+      ) : null}
       {reference ? (
         <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
           <span>Reference: {reference.name}</span>

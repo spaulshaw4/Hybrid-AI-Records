@@ -4,6 +4,7 @@ import { devOnlyBeforeLoad } from "@/lib/dev-route-guard";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { publicErrorMessage } from "@/lib/public-error";
 
 /**
  * On-demand LivingBackground visibility report.
@@ -145,6 +146,7 @@ function BackgroundReport() {
     setRows([]);
     setProgress(0);
 
+    try {
     const results: Row[] = [];
     for (const path of paths) {
       const frame = document.createElement("iframe");
@@ -185,8 +187,21 @@ function BackgroundReport() {
       setRows([...results]);
       setProgress(results.length / paths.length);
     }
-
-    setRunning(false);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      setRows((current) => [
+        ...current,
+        {
+          path: "—",
+          verdict: "error",
+          coverage: 0,
+          tier: "-",
+          detail: publicErrorMessage(message, "Report stopped."),
+        },
+      ]);
+    } finally {
+      setRunning(false);
+    }
   }, [paths]);
 
   const counts = rows.reduce<Record<string, number>>((acc, r) => {

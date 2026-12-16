@@ -6,6 +6,7 @@ import { SERVICES } from "@/lib/services";
 import { useSupportRequest } from "@/lib/support-request";
 import { logUploadAction } from "@/lib/upload-audit";
 import { requestUploadTicket } from "@/lib/artist-uploads.functions";
+import { publicErrorMessage } from "@/lib/public-error";
 
 
 const BUCKET = "artist-uploads";
@@ -401,37 +402,42 @@ export function ArtistFileDrop({ kind = "audio" }: { kind?: UploadKind } = {}) {
       "",
     ].join("\n");
 
-    const { path, error } = await uploadViaTicket(
-      `revision-request-${pkg.slug}-round-${round}.txt`,
-      new Blob([body], { type: "text/plain" }),
-      "text/plain",
-    );
-
-
-    setSendingNotes(false);
-    void logUploadAction({
-      action: "upload",
-      objectPath: path,
-      fileName: `revision-request-round-${round}.txt`,
-      fileSize: body.length,
-      referenceCode: referenceCode(),
-      outcome: error ? "failed" : "success",
-      errorMessage: error ? error.message : null,
-      details: { kind: "revision-notes", round },
-    });
-    if (error) {
-      const failure = describeUploadError(error);
-      flagNotice(
-        `Revision notes not sent — ${failure.error.toLowerCase()}.`,
-        failure.hint,
-        failure.error.includes("reference code"),
+    try {
+      const { path, error } = await uploadViaTicket(
+        `revision-request-${pkg.slug}-round-${round}.txt`,
+        new Blob([body], { type: "text/plain" }),
+        "text/plain",
       );
-      return;
+
+      void logUploadAction({
+        action: "upload",
+        objectPath: path,
+        fileName: `revision-request-round-${round}.txt`,
+        fileSize: body.length,
+        referenceCode: referenceCode(),
+        outcome: error ? "failed" : "success",
+        errorMessage: error ? error.message : null,
+        details: { kind: "revision-notes", round },
+      });
+      if (error) {
+        const failure = describeUploadError(error);
+        flagNotice(
+          `Revision notes not sent — ${failure.error.toLowerCase()}.`,
+          failure.hint,
+          failure.error.includes("reference code"),
+        );
+        return;
+      }
+      setNotice(null);
+      setNoticeHint(null);
+      setReferenceInvalid(false);
+      setNotesSent(true);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      flagNotice(publicErrorMessage(message, "Revision notes not sent. Try again."), null, false);
+    } finally {
+      setSendingNotes(false);
     }
-    setNotice(null);
-    setNoticeHint(null);
-    setReferenceInvalid(false);
-    setNotesSent(true);
   }
 
   return (

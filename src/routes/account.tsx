@@ -8,6 +8,7 @@ import { LogoutButton } from "@/components/LogoutButton";
 import { supabase } from "@/integrations/supabase/client";
 import { RouteErrorFallback } from "@/components/RouteErrorFallback";
 import { Button } from "@/components/ui/button";
+import { publicErrorMessage } from "@/lib/public-error";
 
 export const Route = createFileRoute("/account")({
   errorComponent: RouteErrorFallback,
@@ -69,19 +70,32 @@ function AccountPage() {
   const saveProfile = async () => {
     setBusy(true);
     setError(null);
-    const { data: userData } = await supabase.auth.getUser();
-    if (!userData.user) {
+    setMessage(null);
+    try {
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      if (userError) {
+        setError(publicErrorMessage(userError.message, "Your session expired. Please sign in again."));
+        return;
+      }
+      if (!userData.user) {
+        setError("Your session expired. Please sign in again.");
+        return;
+      }
+      const { error: profileError } = await supabase.from("profiles").upsert({
+        user_id: userData.user.id,
+        display_name: displayName.trim() || null,
+      });
+      if (profileError) {
+        setError(publicErrorMessage(profileError.message, "Could not save your profile. Try again."));
+        return;
+      }
+      setMessage("Profile saved.");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      setError(publicErrorMessage(message, "Could not save your profile. Try again."));
+    } finally {
       setBusy(false);
-      setError("Your session expired. Please sign in again.");
-      return;
     }
-    const { error: profileError } = await supabase.from("profiles").upsert({
-      user_id: userData.user.id,
-      display_name: displayName.trim() || null,
-    });
-    setBusy(false);
-    if (profileError) setError("Could not save your profile. Try again.");
-    else setMessage("Profile saved.");
   };
 
   useEffect(() => {
@@ -182,17 +196,23 @@ function AccountPage() {
     setBusy(true);
     setError(null);
     setMessage(null);
-    const { error: err } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/reset-password`,
-    });
-    setBusy(false);
-    if (err) {
-      setError(err.message);
-      return;
+    try {
+      const { error: err } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (err) {
+        setError(publicErrorMessage(err.message, "Could not send the password link."));
+        return;
+      }
+      setMessage(
+        `Email sent to ${email}. Open the link on this device and you'll land on the page where you set your password.`,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      setError(publicErrorMessage(message, "Could not send the password link."));
+    } finally {
+      setBusy(false);
     }
-    setMessage(
-      `Email sent to ${email}. Open the link on this device and you'll land on the page where you set your password.`,
-    );
   };
 
 
