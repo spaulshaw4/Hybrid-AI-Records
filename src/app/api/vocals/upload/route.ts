@@ -37,6 +37,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function messageOf(value: unknown): string {
+  if (value instanceof Error) return value.message;
+  if (isRecord(value) && typeof value.message === "string") return value.message;
+  return "";
+}
+
+/** Client JSON keeps the storage text, with provider names removed. The raw message is logged. */
+function customerErrorMessage(message: string): string {
+  const stripped = message
+    .replace(/(?<![A-Za-z])(?:wavespeed|replicate|claude|gemini|aimusic|fish|supabase)/gi, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([.,;:])/g, "$1")
+    .trim();
+  if (!stripped || !/[A-Za-z0-9]/.test(stripped)) return "Internal server error";
+  return stripped;
+}
+
 function readString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -173,12 +190,8 @@ export async function POST(req: Request): Promise<Response> {
       upsert: true,
     });
     if (uploadError) {
-      try {
-        console.error("[vocals] reference upload failed:", uploadError.message, JSON.stringify(uploadError, null, 2));
-      } catch {
-        console.error("[vocals] reference upload failed:", uploadError.message, uploadError);
-      }
-      return Response.json({ error: uploadError.message }, { status: 500 });
+      console.error("[vocals] reference upload failed:", uploadError.message, uploadError);
+      return Response.json({ error: customerErrorMessage(uploadError.message) }, { status: 500 });
     }
 
     const { data } = admin.storage.from("audio-vault").getPublicUrl(storagePath);
@@ -194,10 +207,11 @@ export async function POST(req: Request): Promise<Response> {
     }
     return Response.json({ url: publicUrl, fileName, taskId: registered.taskId }, { status: 200 });
   } catch (err: unknown) {
-    console.error("[vocals] unexpected route exception:", err);
     if (err instanceof Error) {
-      return Response.json({ error: err.message || "Internal server error" }, { status: 500 });
+      console.error("[vocals] reference upload failed:", err.message, err);
+      return Response.json({ error: customerErrorMessage(err.message) }, { status: 500 });
     }
-    return Response.json({ error: "Internal server error" }, { status: 500 });
+    console.error("[vocals] reference upload failed:", err);
+    return Response.json({ error: customerErrorMessage(messageOf(err)) }, { status: 500 });
   }
 }

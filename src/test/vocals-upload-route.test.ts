@@ -296,7 +296,7 @@ describe("POST /api/vocals/upload", () => {
     expect(uploadMock).not.toHaveBeenCalled();
   });
 
-  it("logs the stringified storage error when the reference upload fails", async () => {
+  it("returns the storage error message when the reference upload fails", async () => {
     const uploadError = { message: "new row violates row-level security", statusCode: "403" };
     uploadMock.mockResolvedValue({ data: null, error: uploadError });
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -307,12 +307,37 @@ describe("POST /api/vocals/upload", () => {
     expect(errorSpy).toHaveBeenCalledWith(
       "[vocals] reference upload failed:",
       uploadError.message,
-      expect.any(String),
+      uploadError,
     );
     const detail = errorSpy.mock.calls.find((call) => call[0] === "[vocals] reference upload failed:")?.[2];
-    expect(typeof detail).toBe("string");
-    expect(detail).toBe(JSON.stringify(uploadError, null, 2));
-    expect(detail).not.toContain("service-role");
+    expect(detail).toBe(uploadError);
+    expect(JSON.stringify(detail)).not.toContain("service-role");
+  });
+
+  it("returns the storage message with provider names removed", async () => {
+    const cases = [
+      ["WaveSpeed refused the bytes", "refused the bytes"],
+      ["Replicate refused the bytes", "refused the bytes"],
+      ["Claude refused the bytes", "refused the bytes"],
+      ["Gemini refused the bytes", "refused the bytes"],
+      ["AIMusic refused the bytes", "refused the bytes"],
+      ["Fish Audio failed to store the take", "Audio failed to store the take"],
+      ["Supabase storage rejected the object", "storage rejected the object"],
+    ] as const;
+
+    for (const [message, expected] of cases) {
+      const uploadError = { message, statusCode: "500" };
+      uploadMock.mockResolvedValue({ data: null, error: uploadError });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const res = await POST(uploadRequest(wavBytes()));
+      expect(res.status).toBe(500);
+      const body = (await res.json()) as { error: string };
+      expect(body).toEqual({ error: expected });
+      expect(body.error).not.toMatch(/wavespeed|replicate|claude|gemini|aimusic|fish|supabase/i);
+      expect(errorSpy).toHaveBeenCalledWith("[vocals] reference upload failed:", message, uploadError);
+      errorSpy.mockRestore();
+    }
   });
 
   it("still returns 500 when the storage error cannot be stringified", async () => {
@@ -337,7 +362,7 @@ describe("POST /api/vocals/upload", () => {
     const body = (await res.json()) as { error: string };
     expect(body).toEqual({ error: "storage timed out" });
     expect(body.error).not.toMatch(/\n/);
-    expect(errorSpy).toHaveBeenCalledWith("[vocals] unexpected route exception:", err);
+    expect(errorSpy).toHaveBeenCalledWith("[vocals] reference upload failed:", err.message, err);
   });
 
   it("returns a short fallback when the route throws a non-error", async () => {
@@ -348,7 +373,20 @@ describe("POST /api/vocals/upload", () => {
     expect(res.status).toBe(500);
     const body = (await res.json()) as { error: string };
     expect(body).toEqual({ error: "Internal server error" });
-    expect(errorSpy).toHaveBeenCalledWith("[vocals] unexpected route exception:", "storage unavailable");
+    expect(errorSpy).toHaveBeenCalledWith("[vocals] reference upload failed:", "storage unavailable");
+  });
+
+  it("returns a non-error message from the route catch without a provider name", async () => {
+    const err = { message: "Supabase bucket missing" };
+    uploadMock.mockRejectedValue(err);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const res = await POST(uploadRequest(wavBytes()));
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as { error: string };
+    expect(body).toEqual({ error: "bucket missing" });
+    expect(body.error).not.toMatch(/supabase/i);
+    expect(errorSpy).toHaveBeenCalledWith("[vocals] reference upload failed:", err);
   });
 
   it("strips a token query from the public object url before create-voice", async () => {
